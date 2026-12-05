@@ -50,25 +50,34 @@ export const ProfileService = {
   getProfile: async (_userId?: string): Promise<CVData> => {
     const localData = getLocalCv();
 
-    try {
-      const res = await fetch('/api/profile', { cache: 'no-store' });
-      if (res.ok) {
-        const data = (await res.json()) as { profile?: CVData | null };
-        if (data.profile) {
-          const merged = {
-            ...defaultCVData,
-            ...data.profile,
-            education: data.profile.education?.length ? data.profile.education : defaultCVData.education,
-            experience: data.profile.experience?.length ? data.profile.experience : defaultCVData.experience,
-            skills: data.profile.skills?.length ? data.profile.skills : defaultCVData.skills,
-            courses: data.profile.courses?.length ? data.profile.courses : defaultCVData.courses,
-          };
-          saveLocalCv(merged);
-          return merged;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch('/api/profile', { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as { profile?: CVData | null };
+          if (data.profile) {
+            const merged = {
+              ...defaultCVData,
+              ...data.profile,
+              education: data.profile.education?.length ? data.profile.education : defaultCVData.education,
+              experience: data.profile.experience?.length ? data.profile.experience : defaultCVData.experience,
+              skills: data.profile.skills?.length ? data.profile.skills : defaultCVData.skills,
+              courses: data.profile.courses?.length ? data.profile.courses : defaultCVData.courses,
+            };
+            saveLocalCv(merged);
+            return merged;
+          }
+          break;
         }
+        if (res.status !== 503 && res.status < 500) {
+          break;
+        }
+      } catch {
+        // Fallback safely to local/default data if DB not yet connected
       }
-    } catch {
-      // Fallback safely to local/default data if DB not yet connected
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     }
 
     if (memoryCvCache) return memoryCvCache;

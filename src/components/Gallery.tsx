@@ -11,17 +11,24 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
   const [activeCategory, setActiveCategory] = useState('ALL');
   const [selectedCase, setSelectedCase] = useState<null | Case>(null);
   const [cases, setCases] = useState<Case[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const fetchCases = async () => {
       try {
         const data = await CaseService.getCases();
-        setCases(data);
+        if (active) setCases(data);
       } catch (err) {
         console.warn("Could not load cases:", err);
+      } finally {
+        if (active) setIsLoading(false);
       }
     };
     fetchCases();
+    return () => {
+      active = false;
+    };
   }, [refreshTrigger]);
 
   const filteredCases = activeCategory === 'ALL' 
@@ -67,14 +74,26 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
-        <AnimatePresence mode="popLayout">
-          {filteredCases.map((c) => (
+        {isLoading && cases.length === 0 ? (
+          Array.from({ length: 4 }).map((_, idx) => (
+            <div
+              key={`skeleton-${idx}`}
+              className="bg-card/40 rounded-[3rem] overflow-hidden border border-white/5 p-2 animate-pulse"
+            >
+              <div className="aspect-[16/10] bg-white/5 rounded-[2.5rem]" />
+              <div className="p-10 space-y-4">
+                <div className="h-3 w-28 bg-white/5 rounded" />
+                <div className="h-7 w-2/3 bg-white/5 rounded" />
+                <div className="h-4 w-full bg-white/5 rounded" />
+              </div>
+            </div>
+          ))
+        ) : (
+          filteredCases.map((c) => (
             <motion.div
-              layout
-              initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.9 }}
-              transition={{ duration: 0.4 }}
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25 }}
               key={c.id}
               className="group relative bg-card/40 rounded-[3rem] overflow-hidden border border-white/5 p-2 cursor-pointer transition-colors duration-300 hover:bg-white/[0.02] hover:border-gold/20"
               onClick={() => setSelectedCase(c)}
@@ -108,8 +127,8 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
                 <p className="text-white/40 text-base font-light leading-relaxed line-clamp-2">{c.description}</p>
               </div>
             </motion.div>
-          ))}
-        </AnimatePresence>
+          ))
+        )}
       </div>
 
       {/* Case Details Modal */}

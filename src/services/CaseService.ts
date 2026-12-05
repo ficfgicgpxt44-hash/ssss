@@ -42,19 +42,27 @@ export const CaseService = {
   getCases: async (): Promise<Case[]> => {
     const local = getLocalCases();
 
-    try {
-      const res = await fetch('/api/cases', { cache: 'no-store' });
-      if (res.ok) {
-        const data = (await res.json()) as { cases?: Case[] };
-        const remoteCases = Array.isArray(data.cases) ? data.cases : [];
-        if (remoteCases.length > 0) {
-          saveLocalCases(remoteCases);
-          return remoteCases;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch('/api/cases?mode=light', { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as { cases?: Case[] };
+          const remoteCases = Array.isArray(data.cases) ? data.cases : [];
+          if (remoteCases.length > 0) {
+            saveLocalCases(remoteCases);
+            return remoteCases;
+          }
+          return local;
         }
-        return local;
+        if (res.status !== 503 && res.status < 500) {
+          break;
+        }
+      } catch {
+        // Retry on transient cold-start network error
       }
-    } catch {
-      // Network or DB unconfigured fallback
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     }
 
     return local;

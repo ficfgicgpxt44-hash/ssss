@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { MongoClient } from 'mongodb';
 import type { Db } from 'mongodb';
 
@@ -132,8 +133,8 @@ async function getDb(forceRetry = false): Promise<Db | null> {
   mongoConnectPromise = (async () => {
     try {
       const client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 5000,
-        connectTimeoutMS: 8000,
+        serverSelectionTimeoutMS: 10000,
+        connectTimeoutMS: 12000,
         family: 4,
         autoSelectFamily: false,
       });
@@ -163,6 +164,27 @@ async function getDb(forceRetry = false): Promise<Db | null> {
 
 function isSafeId(id: unknown): id is string {
   return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+}
+
+function sendJson(req: Request, res: Response, data: unknown) {
+  const jsonStr = JSON.stringify(data);
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (jsonStr.length > 1024 && /\bgzip\b/i.test(acceptEncoding)) {
+    zlib.gzip(jsonStr, (err, compressed) => {
+      if (err) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.send(jsonStr);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+    });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.send(jsonStr);
 }
 
 function isSafeImageUrl(val: unknown): val is string {
@@ -642,7 +664,7 @@ async function startServer() {
   });
 
   // --- Portfolio Cases API (MongoDB) ---
-  app.get('/api/cases', async (_req: Request, res: Response) => {
+  app.get('/api/cases', async (req: Request, res: Response) => {
     const db = await getDb();
     if (!db) {
       res.status(503).json({
@@ -653,15 +675,108 @@ async function startServer() {
     }
 
     try {
+      if (req.query.mode === 'light') {
+        const lightRows = await db
+          .collection('cases')
+          .aggregate([
+            { $sort: { createdAt: -1 } },
+            { $limit: 500 },
+            {
+              $project: {
+                _id: 0,
+                id: 1,
+                title: 1,
+                category: 1,
+                description: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                images: {
+                  $map: {
+                    input: { $ifNull: ['$images', []] },
+                    as: 'img',
+                    in: {
+                      $cond: [
+                        { $regexMatch: { input: '$$img', regex: '^https?://', options: 'i' } },
+                        '$$img',
+                        null,
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ])
+          .toArray();
+
+        const lightCases = lightRows.map((c) => {
+          const version = Number(c.updatedAt || c.createdAt || 0);
+          const imgs = Array.isArray(c.images) ? c.images : [];
+          const lightImgs = imgs.map((img: unknown, idx: number) =>
+            typeof img === 'string' && img
+              ? img
+              : `/api/cases/${encodeURIComponent(String(c.id))}/image/${idx}?v=${version}`
+          );
+          return { ...c, images: lightImgs };
+        });
+        sendJson(req, res, { cases: lightCases });
+        return;
+      }
+
       const cases = await db
         .collection('cases')
         .find({}, { projection: { _id: 0 } })
         .sort({ createdAt: -1 })
         .limit(500)
         .toArray();
-      res.json({ cases });
+
+      sendJson(req, res, { cases });
     } catch {
       res.status(500).json({ error: 'Failed to load cases from MongoDB' });
+    }
+  });
+
+  app.get('/api/cases/:id/image/:index', async (req: Request, res: Response) => {
+    const db = await getDb();
+    if (!db) {
+      res.status(503).send('Database unavailable');
+      return;
+    }
+
+    const id = req.params.id;
+    const idx = Number.parseInt(req.params.index, 10);
+    if (!isSafeId(id) || !Number.isInteger(idx) || idx < 0 || idx >= 30) {
+      res.status(400).send('Invalid image reference');
+      return;
+    }
+
+    try {
+      const doc = await db
+        .collection('cases')
+        .findOne({ id }, { projection: { images: { $slice: [idx, 1] }, _id: 0 } });
+      const rawImg = Array.isArray(doc?.images) ? doc.images[0] : null;
+      if (typeof rawImg !== 'string' || !rawImg) {
+        res.status(404).send('Image not found');
+        return;
+      }
+
+      if (/^https?:\/\//i.test(rawImg)) {
+        res.redirect(302, rawImg);
+        return;
+      }
+
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i.exec(rawImg);
+      if (!match) {
+        res.status(415).send('Unsupported image encoding');
+        return;
+      }
+
+      const mime = match[1].toLowerCase();
+      const buf = Buffer.from(match[2], 'base64');
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(buf);
+    } catch {
+      res.status(500).send('Failed to load image');
     }
   });
 
@@ -705,7 +820,34 @@ async function startServer() {
       return;
     }
 
-    const clean = sanitizeCaseInput(req.body, id);
+    let incomingBody = req.body;
+    if (incomingBody && typeof incomingBody === 'object' && Array.isArray(incomingBody.images)) {
+      const hasProxyRef = incomingBody.images.some(
+        (u: unknown) => typeof u === 'string' && u.startsWith('/api/cases/')
+      );
+      if (hasProxyRef) {
+        try {
+          const existing = await db.collection('cases').findOne({ id }, { projection: { images: 1, _id: 0 } });
+          const existingImages = Array.isArray(existing?.images) ? existing.images : [];
+          incomingBody = {
+            ...incomingBody,
+            images: incomingBody.images.map((u: unknown) => {
+              if (typeof u !== 'string') return u;
+              const m = /^\/api\/cases\/([^/]+)\/image\/(\d+)(?:\?.*)?$/.exec(u);
+              if (m && decodeURIComponent(m[1]) === id) {
+                const idx = Number.parseInt(m[2], 10);
+                return existingImages[idx] ?? u;
+              }
+              return u;
+            }),
+          };
+        } catch {
+          // Proceed with original payload
+        }
+      }
+    }
+
+    const clean = sanitizeCaseInput(incomingBody, id);
     if (!clean) {
       res.status(400).json({ error: 'Invalid case payload' });
       return;
@@ -758,7 +900,7 @@ async function startServer() {
   });
 
   // --- Profile / CV API (MongoDB) ---
-  app.get('/api/profile', async (_req: Request, res: Response) => {
+  app.get('/api/profile', async (req: Request, res: Response) => {
     const db = await getDb();
     if (!db) {
       res.status(503).json({
@@ -772,7 +914,7 @@ async function startServer() {
       const profile = await db
         .collection('cv')
         .findOne({ _id: DOCTOR_DOC_ID as never }, { projection: { _id: 0 } });
-      res.json({ profile: profile || null });
+      sendJson(req, res, { profile: profile || null });
     } catch {
       res.status(500).json({ error: 'Failed to load profile from MongoDB' });
     }
