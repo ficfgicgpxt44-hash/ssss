@@ -104,7 +104,8 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
                       <ProtectedImage
                         src={c.images[0]}
                         alt={c.title}
-                        watermarkOpacity={0.18}
+                        watermark="Dr sami ali"
+                        watermarkOpacity={0.22}
                         className="group-hover:scale-105 transition-transform duration-700"
                       />
                     )}
@@ -156,7 +157,8 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
                       <ProtectedImage
                         src={img}
                         alt={`Case Detail ${idx + 1}`}
-                        watermarkOpacity={0.18}
+                        watermark="Dr sami ali"
+                        watermarkOpacity={0.22}
                         className="transition-transform group-hover/img:scale-110 duration-1000"
                       />
                       <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover/img:opacity-100 transition-opacity">

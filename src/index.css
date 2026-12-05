@@ -67,6 +67,15 @@ img, canvas {
   }
 }
 
+body.security-obscured main,
+body.security-obscured header,
+body.security-obscured nav {
+  filter: blur(36px) brightness(0.05) !important;
+  opacity: 0.03 !important;
+  transition: none !important;
+  pointer-events: none !important;
+}
+
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
