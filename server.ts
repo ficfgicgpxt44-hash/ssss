@@ -3,6 +3,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MongoClient } from 'mongodb';
@@ -914,11 +915,38 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   // --- Vite Dev Middleware or Static Production Build ---
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    let resolvedHmrDisabled = disableHmr;
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer },
+        ...(disableHmr ? { ws: false } : {}),
+      },
+      plugins: [
+        {
+          name: 'disable-vite-client-ws-when-hmr-off',
+          configResolved(config) {
+            resolvedHmrDisabled = disableHmr || config.server.hmr === false;
+          },
+          transform(code, id) {
+            if (!resolvedHmrDisabled) return;
+            const normalizedId = id.replace(/\\/g, '/');
+            if (normalizedId.endsWith('/vite/dist/client/client.mjs')) {
+              return code.replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR disabled: WebSocket connection skipped */'
+              );
+            }
+          },
+        },
+      ],
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -930,7 +958,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 }
