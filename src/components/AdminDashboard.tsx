@@ -539,15 +539,18 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
               العودة إلى الموقع
             </button>
 
-            {(apiReachError || (adminStatus && !adminStatus.mongoConnected)) && (
+            {(apiReachError ||
+              (adminStatus && (!adminStatus.mongoConnected || (adminStatus.mongoCasesCount ?? 0) === 0))) && (
               <div className="mt-2 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs text-right leading-relaxed">
                 {apiReachError
                   ? `تنبيه اتصال الخادم: ${apiReachError}`
-                  : adminStatus?.mongoError
-                    ? adminStatus.mongoError
-                    : !adminStatus?.mongoConfigured
-                      ? 'متغير MONGODB_URI غير مضاف في Environment Variables الخاصة بهذه النسخة.'
-                      : 'تعذر الاتصال بقاعدة بيانات MongoDB حالياً.'}
+                  : adminStatus?.mongoConnected
+                    ? `متصل بقاعدة (${adminStatus.database || 'default'}) ولكن عدد الحالات المحفوظة فيها 0 — تأكد من إضافة متغير MONGODB_DB_NAME=ficfgicgpxt44_db_user في إعدادات النشر ثم أعد النشر (Redeploy).`
+                    : adminStatus?.mongoError
+                      ? adminStatus.mongoError
+                      : !adminStatus?.mongoConfigured
+                        ? 'متغير MONGODB_URI غير مضاف في Environment Variables الخاصة بهذه النسخة المنشورة (أو غير مفعّل لبيئة Production).'
+                        : 'تعذر الاتصال بقاعدة بيانات MongoDB حالياً.'}
               </div>
             )}
           </form>

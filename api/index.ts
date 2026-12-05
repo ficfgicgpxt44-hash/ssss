@@ -185,9 +185,11 @@ export async function getDb(forceRetry = false): Promise<Db | null> {
         }
       }
 
-      await db.collection('cases').createIndex({ createdAt: -1 });
-      await db.collection('cases').createIndex({ id: 1 }, { unique: true });
-      await db.collection('visits').createIndex({ timestamp: -1 });
+      Promise.allSettled([
+        db.collection('cases').createIndex({ createdAt: -1 }),
+        db.collection('cases').createIndex({ id: 1 }, { unique: true }),
+        db.collection('visits').createIndex({ timestamp: -1 }),
+      ]).catch(() => {});
       cache.db = db;
       cache.lastError = null;
       return db;
@@ -462,6 +464,7 @@ export function createApiApp(): Express {
       ok: true,
       mongoConfigured: Boolean(getMongoUri()),
       mongoConnected: Boolean(db),
+      mongoError: db ? null : cache.lastError,
       database: db ? db.databaseName : null,
     });
   });
@@ -1024,7 +1027,8 @@ export default function handler(req: Request, res: Response): Promise<void> {
       if (routeParam !== null) {
         parsed.searchParams.delete('__route');
         const qs = parsed.searchParams.toString();
-        req.url = `/api/${routeParam}${qs ? `?${qs}` : ''}`;
+        const cleanRoute = routeParam.replace(/^\/+/, '');
+        req.url = `/api/${cleanRoute}${qs ? `?${qs}` : ''}`;
       }
 
       vercelApp(req, res);
