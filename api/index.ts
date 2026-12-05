@@ -171,20 +171,23 @@ function isSafeId(id: unknown): id is string {
 
 function sendJson(req: Request, res: Response, data: unknown) {
   const jsonStr = JSON.stringify(data);
+  if (process.env.VERCEL) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.send(jsonStr);
+    return;
+  }
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
   if (jsonStr.length > 1024 && /\bgzip\b/i.test(acceptEncoding)) {
-    zlib.gzip(jsonStr, (err, compressed) => {
-      if (err) {
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.send(jsonStr);
-        return;
-      }
+    try {
+      const compressed = zlib.gzipSync(jsonStr);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Encoding', 'gzip');
       res.setHeader('Vary', 'Accept-Encoding');
       res.send(compressed);
-    });
-    return;
+      return;
+    } catch {
+      // Fallback to plain JSON
+    }
   }
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.send(jsonStr);
@@ -800,19 +803,45 @@ export function createApiApp(): Express {
 
 let vercelApp: Express | null = null;
 
-export default function handler(req: Request, res: Response) {
-  if (!vercelApp) {
-    vercelApp = createApiApp();
-  }
+export default function handler(req: Request, res: Response): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
 
-  const rawUrl = req.url || '/';
-  const parsed = new URL(rawUrl, 'http://localhost');
-  const routeParam = parsed.searchParams.get('__route');
-  if (routeParam !== null) {
-    parsed.searchParams.delete('__route');
-    const qs = parsed.searchParams.toString();
-    req.url = `/api/${routeParam}${qs ? `?${qs}` : ''}`;
-  }
+    res.once('finish', done);
+    res.once('close', done);
 
-  return vercelApp(req, res);
+    try {
+      if (!vercelApp) {
+        vercelApp = createApiApp();
+      }
+
+      const rawUrl = req.url || '/';
+      const parsed = new URL(rawUrl, 'http://localhost');
+      const routeParam = parsed.searchParams.get('__route');
+      if (routeParam !== null) {
+        parsed.searchParams.delete('__route');
+        const qs = parsed.searchParams.toString();
+        req.url = `/api/${routeParam}${qs ? `?${qs}` : ''}`;
+      }
+
+      vercelApp(req, res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            error: err instanceof Error ? err.message : 'Serverless handler error',
+          })
+        );
+      }
+      done();
+    }
+  });
 }
