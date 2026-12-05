@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,7 +61,6 @@ let mongoDb: Db | null = null;
 let mongoConnectPromise: Promise<Db | null> | null = null;
 let lastMongoError: string | null = null;
 let inMemoryAdminClaim: AdminClaimRecord | null = null;
-let autoMigrationAttempted = false;
 
 function getMongoUri(): string {
   return (process.env.MONGODB_URI || '')
@@ -145,11 +143,6 @@ async function getDb(forceRetry = false): Promise<Db | null> {
       await db.collection('cases').createIndex({ id: 1 }, { unique: true });
       mongoDb = db;
       lastMongoError = null;
-
-      if (!autoMigrationAttempted) {
-        autoMigrationAttempted = true;
-        runInitialAutoMigration(db).catch(() => {});
-      }
 
       return db;
     } catch (err) {
@@ -383,167 +376,6 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
     return;
   }
   next();
-}
-
-// --- Firestore REST Parser for Data Migration ---
-function parseFirestoreValue(val: unknown): unknown {
-  if (!val || typeof val !== 'object') return null;
-  const v = val as Record<string, unknown>;
-  if ('stringValue' in v) return v.stringValue;
-  if ('integerValue' in v) return Number(v.integerValue);
-  if ('doubleValue' in v) return Number(v.doubleValue);
-  if ('booleanValue' in v) return Boolean(v.booleanValue);
-  if ('nullValue' in v) return null;
-  if ('timestampValue' in v) {
-    const ms = Date.parse(String(v.timestampValue));
-    return Number.isFinite(ms) ? ms : Date.now();
-  }
-  if ('arrayValue' in v && v.arrayValue && typeof v.arrayValue === 'object') {
-    const arr = (v.arrayValue as { values?: unknown[] }).values;
-    return Array.isArray(arr) ? arr.map(parseFirestoreValue) : [];
-  }
-  if ('mapValue' in v && v.mapValue && typeof v.mapValue === 'object') {
-    const fields = (v.mapValue as { fields?: Record<string, unknown> }).fields;
-    return fields ? parseFirestoreFields(fields) : {};
-  }
-  return null;
-}
-
-function parseFirestoreFields(fields: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(fields)) {
-    out[k] = parseFirestoreValue(v);
-  }
-  return out;
-}
-
-async function fetchFromLegacyFirestore(): Promise<{
-  cases: Array<Record<string, unknown>>;
-  profile: Record<string, unknown> | null;
-  casesStatus: number;
-  profileStatus: number;
-}> {
-  const configPath = path.join(__dirname, 'firebase-applet-config.json');
-  if (!fs.existsSync(configPath)) {
-    return { cases: [], profile: null, casesStatus: 404, profileStatus: 404 };
-  }
-
-  try {
-    const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
-      projectId: string;
-      firestoreDatabaseId: string;
-      apiKey: string;
-    };
-
-    const base = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents`;
-
-    const [casesRes, cvRes] = await Promise.all([
-      fetch(`${base}:runQuery?key=${encodeURIComponent(cfg.apiKey)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: 'cases' }],
-            limit: 500,
-          },
-        }),
-      }),
-      fetch(`${base}/cv/${DOCTOR_DOC_ID}?key=${encodeURIComponent(cfg.apiKey)}`),
-    ]);
-
-    const cases: Array<Record<string, unknown>> = [];
-    if (casesRes.ok) {
-      const rows = (await casesRes.json()) as Array<{
-        document?: { name?: string; fields?: Record<string, unknown> };
-      }>;
-      for (const row of Array.isArray(rows) ? rows : []) {
-        const doc = row.document;
-        if (!doc?.fields) continue;
-        const parsed = parseFirestoreFields(doc.fields);
-        const docId = doc.name ? doc.name.split('/').pop() : undefined;
-        cases.push({ ...parsed, id: docId || parsed.id });
-      }
-    }
-
-    let profile: Record<string, unknown> | null = null;
-    if (cvRes.ok) {
-      const cvJson = (await cvRes.json()) as { fields?: Record<string, unknown> };
-      if (cvJson.fields) {
-        profile = parseFirestoreFields(cvJson.fields);
-      }
-    }
-
-    return {
-      cases,
-      profile,
-      casesStatus: casesRes.status,
-      profileStatus: cvRes.status,
-    };
-  } catch {
-    return { cases: [], profile: null, casesStatus: 500, profileStatus: 500 };
-  }
-}
-
-async function runInitialAutoMigration(db: Db) {
-  const fullMeta = await db
-    .collection('migration_meta')
-    .findOne({ _id: 'firestore_full_migration_v2' as never });
-  if (fullMeta) return;
-
-  const existingCvDoc = await db.collection('cv').findOne({ _id: DOCTOR_DOC_ID as never });
-  const legacy = await fetchFromLegacyFirestore();
-  let migratedCases = 0;
-
-  for (const rawCase of legacy.cases) {
-    const clean = sanitizeCaseInput(rawCase);
-    if (!clean) continue;
-    await db.collection('cases').updateOne(
-      { id: clean.id },
-      {
-        $set: {
-          title: clean.title,
-          category: clean.category,
-          description: clean.description,
-          images: clean.images,
-          updatedAt: Date.now(),
-        },
-        $setOnInsert: {
-          id: clean.id,
-          createdAt: clean.createdAt || Date.now(),
-        },
-      },
-      { upsert: true }
-    );
-    migratedCases += 1;
-  }
-
-  let migratedProfile = false;
-  if (legacy.profile && (!existingCvDoc || !existingCvDoc.profileImage)) {
-    const cleanProfile = sanitizeProfileInput(legacy.profile);
-    if (cleanProfile) {
-      await db.collection('cv').updateOne(
-        { _id: DOCTOR_DOC_ID as never },
-        { $set: { ...cleanProfile, updatedAt: Date.now() } },
-        { upsert: true }
-      );
-      migratedProfile = true;
-    }
-  }
-
-  if (legacy.casesStatus === 200 && migratedCases > 0) {
-    await db.collection('migration_meta').updateOne(
-      { _id: 'firestore_full_migration_v2' as never },
-      {
-        $set: {
-          migratedAt: Date.now(),
-          casesCount: migratedCases,
-          hasProfile: Boolean(existingCvDoc) || migratedProfile,
-          source: 'auto_firestore_rest_v2',
-        },
-      },
-      { upsert: true }
-    );
-  }
 }
 
 async function startServer() {
@@ -943,117 +775,6 @@ async function startServer() {
       res.json({ ok: true, profile: updated });
     } catch {
       res.status(500).json({ error: 'Failed to save profile to MongoDB' });
-    }
-  });
-
-  // --- Migration API (Legacy Firestore + Browser Cache -> MongoDB) ---
-  app.post('/api/migrate', requireAdmin, async (req: Request, res: Response) => {
-    const db = await getDb();
-    if (!db) {
-      res.status(503).json({
-        error: 'MongoDB is not connected yet. Set MONGODB_URI in AI Studio Secrets first.',
-      });
-      return;
-    }
-
-    try {
-      const legacy = await fetchFromLegacyFirestore();
-
-      const localCasesRaw = Array.isArray(req.body?.localCases) ? req.body.localCases : [];
-      const localProfileRaw = req.body?.localProfile && typeof req.body.localProfile === 'object'
-        ? req.body.localProfile
-        : null;
-
-      // Merge cases from Firestore + Browser local cache (Firestore takes priority if non-empty, local fills in any additional/quota-blocked items)
-      const caseMap = new Map<string, SanitizedCase>();
-
-      for (const raw of localCasesRaw) {
-        const clean = sanitizeCaseInput(raw);
-        if (clean) {
-          caseMap.set(clean.id, {
-            ...clean,
-            createdAt: clean.createdAt || Date.now(),
-            updatedAt: Date.now(),
-          });
-        }
-      }
-
-      for (const raw of legacy.cases) {
-        const clean = sanitizeCaseInput(raw);
-        if (clean) {
-          caseMap.set(clean.id, {
-            ...clean,
-            createdAt: clean.createdAt || Date.now(),
-            updatedAt: Date.now(),
-          });
-        }
-      }
-
-      let migratedCasesCount = 0;
-      for (const item of caseMap.values()) {
-        await db.collection('cases').updateOne(
-          { id: item.id },
-          {
-            $set: {
-              title: item.title,
-              category: item.category,
-              description: item.description,
-              images: item.images,
-              updatedAt: item.updatedAt,
-            },
-            $setOnInsert: {
-              id: item.id,
-              createdAt: item.createdAt,
-            },
-          },
-          { upsert: true }
-        );
-        migratedCasesCount += 1;
-      }
-
-      // Merge profile (prefer Firestore if present, or localProfile if Firestore unavailable)
-      let migratedProfile = false;
-      const chosenProfileRaw = legacy.profile || localProfileRaw;
-      if (chosenProfileRaw) {
-        const cleanProfile = sanitizeProfileInput(chosenProfileRaw);
-        if (cleanProfile) {
-          // If Firestore profile lacks profileImage but localProfile has one, preserve it
-          if (!cleanProfile.profileImage && localProfileRaw && isSafeImageUrl((localProfileRaw as Record<string, unknown>).profileImage)) {
-            cleanProfile.profileImage = String((localProfileRaw as Record<string, unknown>).profileImage);
-          }
-          await db.collection('cv').updateOne(
-            { _id: DOCTOR_DOC_ID as never },
-            { $set: { ...cleanProfile, updatedAt: Date.now() } },
-            { upsert: true }
-          );
-          migratedProfile = true;
-        }
-      }
-
-      await db.collection('migration_meta').updateOne(
-        { _id: 'firestore_migration' as never },
-        {
-          $set: {
-            migratedAt: Date.now(),
-            casesCount: migratedCasesCount,
-            hasProfile: migratedProfile,
-            firestoreCasesStatus: legacy.casesStatus,
-            firestoreProfileStatus: legacy.profileStatus,
-            source: 'manual_or_hybrid',
-          },
-        },
-        { upsert: true }
-      );
-
-      res.json({
-        ok: true,
-        migratedCasesCount,
-        migratedProfile,
-        firestoreCasesStatus: legacy.casesStatus,
-        firestoreProfileStatus: legacy.profileStatus,
-      });
-    } catch {
-      res.status(500).json({ error: 'Migration failed' });
     }
   });
 
