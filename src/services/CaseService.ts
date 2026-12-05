@@ -1,23 +1,10 @@
-import { 
-  collection, 
-  getDocs, 
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
-  doc, 
-  query, 
-  orderBy,
-  serverTimestamp,
-  Timestamp 
-} from 'firebase/firestore';
-import { db, auth, isQuotaOrOfflineError } from '../lib/firebase';
 import { Case } from '../types';
 import { initialCases } from '../data/initialData';
+import { getAdminAuthHeaders } from '../lib/adminAuth';
 
-const COLLECTION_NAME = 'cases';
 const LOCAL_STORAGE_KEY = 'sami_portfolio_cases';
 
-function getLocalCases(): Case[] {
+export function getRawLocalCases(): Case[] {
   try {
     const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (saved) {
@@ -29,7 +16,12 @@ function getLocalCases(): Case[] {
   } catch {
     // Ignore parse errors
   }
-  // If no cases saved locally, populate with default portfolio cases
+  return [];
+}
+
+function getLocalCases(): Case[] {
+  const saved = getRawLocalCases();
+  if (saved.length > 0) return saved;
   try {
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(initialCases));
   } catch {
@@ -51,35 +43,18 @@ export const CaseService = {
     const local = getLocalCases();
 
     try {
-      const q = query(collection(db, COLLECTION_NAME), orderBy('createdAt', 'desc'));
-      const querySnapshot = await getDocs(q);
-      
-      if (!querySnapshot.empty) {
-        const remoteCases = querySnapshot.docs.map(docSnap => {
-          const data = docSnap.data();
-          return {
-            ...data,
-            id: docSnap.id,
-            createdAt: data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : (data.createdAt || Date.now())
-          } as Case;
-        });
-
-        // Merge remote cases with any locally created items that might not have synced yet
-        const remoteIds = new Set(remoteCases.map(c => c.id));
-        const unsyncedLocal = local.filter(c => !remoteIds.has(c.id) && c.id.startsWith('local_'));
-        const combined = [...unsyncedLocal, ...remoteCases];
-
-        saveLocalCases(combined);
-        return combined;
-      } else if (local.length > 0) {
+      const res = await fetch('/api/cases', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { cases?: Case[] };
+        const remoteCases = Array.isArray(data.cases) ? data.cases : [];
+        if (remoteCases.length > 0) {
+          saveLocalCases(remoteCases);
+          return remoteCases;
+        }
         return local;
       }
-    } catch (e) {
-      if (isQuotaOrOfflineError(e)) {
-        // Quota limit exceeded or client offline - seamlessly return local cases
-        return local;
-      }
-      console.warn('Could not fetch cases from server, using local data');
+    } catch {
+      // Network or DB unconfigured fallback
     }
 
     return local;
@@ -90,83 +65,95 @@ export const CaseService = {
     const created: Case = {
       ...newCase,
       id: tempId,
-      createdAt: Date.now()
+      createdAt: Date.now(),
     };
 
-    // 1. Immediately store in local cache
     const current = getLocalCases();
     const updated = [created, ...current];
     saveLocalCases(updated);
 
-    // 2. Try Firestore persist
     try {
-      const user = auth.currentUser;
-      const ownerId = user?.uid || 'admin_sami';
-
-      const docRef = await addDoc(collection(db, COLLECTION_NAME), {
-        ...newCase,
-        ownerId,
-        createdAt: serverTimestamp(),
+      const res = await fetch('/api/cases', {
+        method: 'POST',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify(newCase),
       });
 
-      // Update the local case with real Firestore document ID
-      created.id = docRef.id;
-      const synced = updated.map(c => c.id === tempId ? { ...c, id: docRef.id } : c);
-      saveLocalCases(synced);
-    } catch (e) {
-      if (isQuotaOrOfflineError(e)) {
-        console.warn('Case saved locally (cloud quota reached or client offline)');
-      } else {
-        console.warn('Case saved locally; remote sync deferred:', e);
+      if (res.status === 401) {
+        throw new Error('Unauthorized admin session');
       }
+
+      if (res.ok) {
+        const data = (await res.json()) as { case?: Case };
+        if (data.case) {
+          const synced = updated.map((c) => (c.id === tempId ? data.case! : c));
+          saveLocalCases(synced);
+          return data.case;
+        }
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.includes('Unauthorized')) {
+        throw e;
+      }
+      console.warn('Case saved locally; MongoDB sync pending:', e);
     }
 
     return created;
   },
 
   updateCase: async (updatedCase: Case): Promise<boolean> => {
-    // 1. Update locally
     const current = getLocalCases();
-    const updated = current.map(c => c.id === updatedCase.id ? updatedCase : c);
+    const updated = current.map((c) => (c.id === updatedCase.id ? updatedCase : c));
     saveLocalCases(updated);
 
-    // 2. Try Firestore update
     try {
-      const { id, ...data } = updatedCase;
-      if (!id.startsWith('local_')) {
-        const caseDoc = doc(db, COLLECTION_NAME, id);
-        await updateDoc(caseDoc, {
-          ...data,
-          updatedAt: serverTimestamp()
-        });
+      const res = await fetch(`/api/cases/${encodeURIComponent(updatedCase.id)}`, {
+        method: 'PUT',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify(updatedCase),
+      });
+
+      if (res.status === 401) {
+        throw new Error('Unauthorized admin session');
+      }
+
+      if (res.ok) {
+        const data = (await res.json()) as { case?: Case };
+        if (data.case) {
+          const synced = updated.map((c) => (c.id === updatedCase.id ? data.case! : c));
+          saveLocalCases(synced);
+        }
       }
     } catch (e) {
-      if (isQuotaOrOfflineError(e)) {
-        console.warn('Case updated locally (cloud quota reached or client offline)');
-      } else {
-        console.warn('Case updated locally; remote sync deferred:', e);
+      if (e instanceof Error && e.message.includes('Unauthorized')) {
+        throw e;
       }
+      console.warn('Case updated locally; MongoDB sync pending:', e);
     }
+
     return true;
   },
 
   deleteCase: async (id: string): Promise<void> => {
-    // 1. Remove locally
     const current = getLocalCases();
-    const updated = current.filter(c => c.id !== id);
+    const updated = current.filter((c) => c.id !== id);
     saveLocalCases(updated);
 
-    // 2. Try Firestore delete
     try {
       if (!id.startsWith('local_')) {
-        await deleteDoc(doc(db, COLLECTION_NAME, id));
+        const res = await fetch(`/api/cases/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: getAdminAuthHeaders(),
+        });
+        if (res.status === 401) {
+          throw new Error('Unauthorized admin session');
+        }
       }
     } catch (e) {
-      if (isQuotaOrOfflineError(e)) {
-        console.warn('Case removed locally (cloud quota reached or client offline)');
-      } else {
-        console.warn('Case removed locally; remote sync deferred:', e);
+      if (e instanceof Error && e.message.includes('Unauthorized')) {
+        throw e;
       }
+      console.warn('Case removed locally; MongoDB sync pending:', e);
     }
-  }
+  },
 };

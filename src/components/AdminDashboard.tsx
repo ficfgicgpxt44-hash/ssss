@@ -23,18 +23,29 @@ import {
   ArrowUp,
   ArrowDown,
   CheckCircle2,
-  Check
+  Check,
+  Database,
+  RefreshCw
 } from 'lucide-react';
 import heic2any from 'heic2any';
 import { Case, CVData, EducationItem, ExperienceItem, CourseItem } from '../types';
-import { CaseService } from '../services/CaseService';
-import { ProfileService } from '../services/ProfileService';
+import { CaseService, getRawLocalCases } from '../services/CaseService';
+import { ProfileService, getRawLocalCv } from '../services/ProfileService';
+import {
+  AdminStatus,
+  claimAdminPasscode,
+  clearLegacyAuthStorage,
+  fetchAdminStatus,
+  getAdminAuthHeaders,
+  getAdminToken,
+  loginAdminPasscode,
+  logoutAdminSession,
+} from '../lib/adminAuth';
 
 const categories = ["Endodontics", "Prosthodontics", "Surgery", "Pedodontics", "Cosmetic Fillings"];
-const ADMIN_PASSWORD = "Sami082#";
 const DOCTOR_DOC_ID = "7MI8gihA7CO7319M2S9MDpWfVHh1";
 
-type AdminTab = 'cases' | 'journey' | 'profile';
+type AdminTab = 'cases' | 'journey' | 'profile' | 'database';
 type JourneySection = 'experience' | 'education' | 'courses' | 'skills';
 
 // Normalizes input to handle Arabic numerals and trims whitespace
@@ -45,18 +56,18 @@ const cleanPasswordInput = (val: string): string => {
 };
 
 export default function AdminDashboard({ onClose }: { onClose: () => void }) {
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    return (
-      localStorage.getItem('sami_admin_auth') === 'true' ||
-      sessionStorage.getItem('sami_admin_auth') === 'true'
-    );
-  });
+  const [isAdmin, setIsAdmin] = useState<boolean>(() => Boolean(getAdminToken()));
+  const [adminStatus, setAdminStatus] = useState<AdminStatus | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeTab, setActiveTab] = useState<AdminTab>('cases');
   const [journeySection, setJourneySection] = useState<JourneySection>('experience');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<string | null>(null);
   
   const [cases, setCases] = useState<Case[]>([]);
   const [isAdding, setIsAdding] = useState(false);
@@ -119,39 +130,132 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     }, 3500);
   };
 
-  const handlePasswordSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    clearLegacyAuthStorage();
+    fetchAdminStatus()
+      .then((status) => setAdminStatus(status))
+      .catch(() => {});
+  }, []);
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = cleanPasswordInput(passwordInput);
-    if (clean === ADMIN_PASSWORD || clean.toLowerCase() === ADMIN_PASSWORD.toLowerCase()) {
-      setIsAdmin(true);
-      localStorage.setItem('sami_admin_auth', 'true');
-      sessionStorage.setItem('sami_admin_auth', 'true');
-      setErrorMsg('');
-    } else {
-      setErrorMsg('كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى / Invalid password');
+    if (!clean) {
+      setErrorMsg('يرجى إدخال كلمة المرور / Please enter password');
+      return;
+    }
+
+    setAuthLoading(true);
+    setErrorMsg('');
+    try {
+      const status = adminStatus || (await fetchAdminStatus());
+      setAdminStatus(status);
+
+      if (!status.configured) {
+        if (clean.length < 6) {
+          setErrorMsg('يجب أن تكون كلمة المرور 6 أحرف على الأقل / Minimum 6 characters');
+          setAuthLoading(false);
+          return;
+        }
+        const confirmClean = cleanPasswordInput(confirmPasswordInput);
+        if (clean !== confirmClean) {
+          setErrorMsg('كلمتا المرور غير متطابقتين / Passwords do not match');
+          setAuthLoading(false);
+          return;
+        }
+        await claimAdminPasscode(clean);
+        const refreshed = await fetchAdminStatus();
+        setAdminStatus(refreshed);
+        setIsAdmin(true);
+      } else {
+        await loginAdminPasscode(clean);
+        setIsAdmin(true);
+      }
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message.includes('Invalid')
+          ? 'كلمة المرور غير صحيحة، يرجى المحاولة مرة أخرى / Invalid password'
+          : err instanceof Error
+            ? err.message
+            : 'فشل تسجيل الدخول / Authentication failed'
+      );
+    } finally {
+      setAuthLoading(false);
     }
   };
 
   const handleLogout = () => {
     setIsAdmin(false);
-    localStorage.removeItem('sami_admin_auth');
-    sessionStorage.removeItem('sami_admin_auth');
+    logoutAdminSession();
     setPasswordInput('');
+    setConfirmPasswordInput('');
     setErrorMsg('');
     onClose();
+  };
+
+  const handleMigrateToMongo = async () => {
+    setIsMigrating(true);
+    setMigrationResult(null);
+    try {
+      const rawLocalCases = getRawLocalCases();
+      const localCases = rawLocalCases.length > 0 ? rawLocalCases : cases;
+      const localProfile = getRawLocalCv() || cvData;
+      const res = await fetch('/api/migrate', {
+        method: 'POST',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify({ localCases, localProfile }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        migratedCasesCount?: number;
+        migratedProfile?: boolean;
+        firestoreCasesStatus?: number;
+        firestoreProfileStatus?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Migration failed');
+      }
+      const [freshCases, freshProfile, freshStatus] = await Promise.all([
+        CaseService.getCases(),
+        ProfileService.getProfile(DOCTOR_DOC_ID),
+        fetchAdminStatus(),
+      ]);
+      setCases(freshCases);
+      setCvData(freshProfile);
+      setAdminStatus(freshStatus);
+      const firestoreQuotaNote =
+        (data.firestoreCasesStatus === 429 || data.firestoreProfileStatus === 429)
+          ? ' (تم استخدام النسخة المحفوظة بالمتصفح لأن حصة Firestore اليومية ممتلئة حالياً)'
+          : '';
+      const summaryMsg = `تم نقل ${data.migratedCasesCount || 0} حالة ${data.migratedProfile ? 'والسيرة الذاتية' : ''} إلى MongoDB بنجاح!${firestoreQuotaNote}`;
+      setMigrationResult(summaryMsg);
+      triggerSaveNotice(summaryMsg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل نقل البيانات إلى MongoDB';
+      setMigrationResult(msg);
+    } finally {
+      setIsMigrating(false);
+    }
   };
 
   useEffect(() => {
     if (isAdmin) {
       const fetchData = async () => {
         try {
-          const [casesData, profileData] = await Promise.all([
+          const [casesData, profileData, statusData] = await Promise.all([
             CaseService.getCases(),
-            ProfileService.getProfile(DOCTOR_DOC_ID)
+            ProfileService.getProfile(DOCTOR_DOC_ID),
+            fetchAdminStatus().catch(() => null),
           ]);
           setCases(casesData);
           if (profileData) {
             setCvData(profileData);
+          }
+          if (statusData) {
+            setAdminStatus(statusData);
           }
         } catch (err) {
           console.warn("Dashboard data fetch:", err);
@@ -320,6 +424,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
   };
 
   if (!isAdmin) {
+    const needsSetup = adminStatus !== null && !adminStatus.configured;
     return (
       <div className="fixed inset-0 z-[300] bg-dark/95 backdrop-blur-xl flex items-center justify-center p-4 sm:p-6" dir="rtl">
         <motion.div 
@@ -334,9 +439,13 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
             <Lock className="w-9 h-9" />
           </div>
 
-          <h2 className="text-2xl sm:text-3xl font-serif text-white mb-2">لوحة التحكم</h2>
+          <h2 className="text-2xl sm:text-3xl font-serif text-white mb-2">
+            {needsSetup ? 'إعداد كلمة مرور الإدارة' : 'لوحة التحكم'}
+          </h2>
           <p className="text-white/40 text-xs sm:text-sm mb-8 font-light">
-            يرجى إدخال كلمة المرور للوصول إلى لوحة إدارة الحالات والسيرة الذاتية
+            {needsSetup
+              ? 'اختر كلمة مرور جديدة لحماية لوحة التحكم (6 أحرف على الأقل)'
+              : 'يرجى إدخال كلمة المرور للوصول إلى لوحة إدارة الحالات والسيرة الذاتية'}
           </p>
 
           <form onSubmit={handlePasswordSubmit} className="space-y-4">
@@ -348,7 +457,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                   setPasswordInput(e.target.value);
                   if (errorMsg) setErrorMsg('');
                 }}
-                placeholder="أدخل كلمة المرور..."
+                placeholder={needsSetup ? 'أدخل كلمة المرور الجديدة...' : 'أدخل كلمة المرور...'}
                 autoFocus
                 className="w-full bg-dark/80 border border-white/10 rounded-2xl py-4 pr-4 pl-12 text-white placeholder-white/25 focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold text-right transition-all font-mono text-base tracking-wider"
               />
@@ -361,6 +470,21 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                 {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
               </button>
             </div>
+
+            {needsSetup && (
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={confirmPasswordInput}
+                  onChange={(e) => {
+                    setConfirmPasswordInput(e.target.value);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                  placeholder="تأكيد كلمة المرور..."
+                  className="w-full bg-dark/80 border border-white/10 rounded-2xl py-4 pr-4 pl-12 text-white placeholder-white/25 focus:outline-none focus:border-gold focus:ring-1 focus:ring-gold text-right transition-all font-mono text-base tracking-wider"
+                />
+              </div>
+            )}
 
             {errorMsg && (
               <motion.div 
@@ -375,10 +499,11 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
 
             <button 
               type="submit"
-              className="w-full bg-gold text-dark py-4 rounded-2xl font-bold text-base hover:opacity-95 transition-all shadow-xl shadow-gold/20 flex items-center justify-center gap-2.5 mt-2 cursor-pointer"
+              disabled={authLoading}
+              className="w-full bg-gold text-dark py-4 rounded-2xl font-bold text-base hover:opacity-95 transition-all shadow-xl shadow-gold/20 flex items-center justify-center gap-2.5 mt-2 cursor-pointer disabled:opacity-50"
             >
               <KeyRound className="w-5 h-5" />
-              <span>دخول إلى لوحة التحكم</span>
+              <span>{authLoading ? 'جاري التحقق...' : needsSetup ? 'حفظ والدخول للوحة التحكم' : 'دخول إلى لوحة التحكم'}</span>
             </button>
 
             <button 
@@ -532,6 +657,13 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
               <UserIcon className="w-5 h-5" />
               CV Profile & Bio
             </button>
+            <button 
+              onClick={() => setActiveTab('database')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'database' ? 'bg-gold text-dark' : 'text-white/40 hover:text-white hover:bg-white/5'}`}
+            >
+              <Database className="w-5 h-5" />
+              MongoDB & Migration
+            </button>
             
             <div className="pt-4 pb-2">
                <div className="h-[1px] bg-white/5 w-full"></div>
@@ -566,6 +698,27 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
 
       {/* Main Content */}
       <main className="flex-grow p-8 sm:p-12 overflow-y-auto">
+        {adminStatus?.mongoConnected && (adminStatus.mongoCasesCount === 0 || !adminStatus.mongoHasProfile) && activeTab !== 'database' && (
+          <div className="mb-8 p-5 rounded-3xl bg-gold/10 border border-gold/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4" dir="rtl">
+            <div className="flex items-center gap-3">
+              <Database className="w-6 h-6 text-gold shrink-0" />
+              <div className="text-sm text-white">
+                <span className="font-bold text-gold">قاعدة بيانات MongoDB متصلة وجاهزة!</span>{' '}
+                اضغط لنقل حالاتك والسيرة الذاتية من المتصفح و Firestore إلى MongoDB الآن.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleMigrateToMongo}
+              disabled={isMigrating}
+              className="px-6 py-3 bg-gold text-dark rounded-xl font-bold text-sm hover:opacity-95 transition-all flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isMigrating ? 'animate-spin' : ''}`} />
+              <span>{isMigrating ? 'جاري النقل...' : 'نقل البيانات الآن'}</span>
+            </button>
+          </div>
+        )}
+
         {activeTab === 'cases' ? (
           <>
             <header className="flex justify-between items-center mb-12">
@@ -1011,7 +1164,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
               </div>
             )}
           </div>
-        ) : (
+        ) : activeTab === 'profile' ? (
           <div className="max-w-4xl">
             <header className="mb-12">
               <h1 className="text-4xl font-serif text-white">CV & Profile Editor</h1>
@@ -1113,6 +1266,95 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                 </button>
               </div>
             </form>
+          </div>
+        ) : (
+          <div className="max-w-3xl space-y-8" dir="rtl">
+            <header className="pb-6 border-b border-white/5">
+              <h1 className="text-3xl sm:text-4xl font-serif text-white flex items-center gap-3">
+                <Database className="w-8 h-8 text-gold" />
+                <span>قاعدة بيانات MongoDB ونقل البيانات</span>
+              </h1>
+              <p className="text-white/40 text-sm mt-2">
+                ربط قاعدة البيانات الجديدة ونقل جميع الحالات والصور والسيرة الذاتية من Firestore والنسخة المحلية إليها.
+              </p>
+            </header>
+
+            <div className="bg-card border border-white/10 rounded-3xl p-8 space-y-6">
+              <div className="flex items-center justify-between flex-wrap gap-4 pb-6 border-b border-white/5">
+                <div>
+                  <div className="text-xs text-white/40 font-bold mb-1">حالة الاتصال بقاعدة البيانات الجديدة</div>
+                  <div className="text-xl font-bold text-white">
+                    {adminStatus?.mongoConnected
+                      ? `متصل بنجاح بـ MongoDB (${adminStatus.database || 'sami_portfolio'})`
+                      : adminStatus?.mongoConfigured
+                        ? 'تمت إضافة الرابط ولكن تعذر الاتصال بـ MongoDB'
+                        : 'في انتظار إضافة رابط الاتصال MONGODB_URI في إعدادات Secrets'}
+                  </div>
+                  {adminStatus?.mongoConnected && (
+                    <div className="text-xs text-gold mt-2 font-semibold">
+                      الحالات المحفوظة في MongoDB: {adminStatus.mongoCasesCount ?? 0} | السيرة الذاتية: {adminStatus.mongoHasProfile ? 'منقولة ومفعّلة ✓' : 'في انتظار النقل'}
+                    </div>
+                  )}
+                </div>
+                <span
+                  className={`px-4 py-2 rounded-xl text-xs font-bold border ${
+                    adminStatus?.mongoConnected
+                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                      : 'bg-gold/10 text-gold border-gold/20'
+                  }`}
+                >
+                  {adminStatus?.mongoConnected ? 'متصل' : 'غير متصل'}
+                </span>
+              </div>
+
+              {adminStatus?.mongoError && !adminStatus.mongoConnected && (
+                <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm leading-relaxed flex items-start gap-3">
+                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-400" />
+                  <span>{adminStatus.mongoError}</span>
+                </div>
+              )}
+
+              <div className="space-y-3 text-sm text-white/60 leading-relaxed">
+                <p>1. أضف رابط قاعدة بيانات MongoDB في إعدادات AI Studio Secrets باسم <code className="text-gold font-mono">MONGODB_URI</code>.</p>
+                <p>2. في MongoDB Atlas افتح <strong className="text-white">Security → Network Access</strong> واضغط <strong className="text-white">Add IP Address → Allow Access From Anywhere (<code className="text-gold font-mono">0.0.0.0/0</code>)</strong>.</p>
+                <p>3. اضغط على زر فحص الاتصال ثم اضغط لنقل كل الحالات السريرية بالصور والسيرة الذاتية وبيانات Professional Journey فوراً إلى MongoDB.</p>
+              </div>
+
+              {migrationResult && (
+                <div className="p-4 rounded-2xl bg-gold/10 border border-gold/30 text-gold text-sm font-bold">
+                  {migrationResult}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const refreshed = await fetchAdminStatus(true).catch(() => null);
+                    if (refreshed) {
+                      setAdminStatus(refreshed);
+                      if (refreshed.mongoConnected) {
+                        triggerSaveNotice('تم الاتصال بـ MongoDB بنجاح!');
+                      }
+                    }
+                  }}
+                  className="px-6 py-4 bg-white/5 border border-white/15 text-white rounded-2xl font-bold hover:border-gold hover:text-gold transition-all flex items-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>إعادة فحص الاتصال</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleMigrateToMongo}
+                  disabled={isMigrating || !adminStatus?.mongoConnected}
+                  className="px-8 py-4 bg-gold text-dark rounded-2xl font-bold hover:opacity-95 transition-all flex items-center gap-3 shadow-xl shadow-gold/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <RefreshCw className={`w-5 h-5 ${isMigrating ? 'animate-spin' : ''}`} />
+                  <span>{isMigrating ? 'جاري نقل البيانات...' : 'نقل جميع البيانات الآن إلى MongoDB'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </main>

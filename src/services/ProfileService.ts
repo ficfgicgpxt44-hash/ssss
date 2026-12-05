@@ -1,35 +1,35 @@
-import { 
-  doc, 
-  getDoc, 
-  setDoc,
-  serverTimestamp 
-} from 'firebase/firestore';
-import { db, isQuotaOrOfflineError } from '../lib/firebase';
 import { CVData } from '../types';
 import { defaultCVData } from '../data/initialData';
+import { getAdminAuthHeaders } from '../lib/adminAuth';
 
-const COLLECTION_NAME = 'cv';
 const LOCAL_STORAGE_KEY = 'sami_portfolio_cv';
 export const DEFAULT_DOCTOR_ID = '7MI8gihA7CO7319M2S9MDpWfVHh1';
 
 let memoryCvCache: CVData | null = null;
 
-function getLocalCv(): CVData {
+export function getRawLocalCv(): CVData | null {
   try {
     const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (saved) {
-      const parsed = JSON.parse(saved);
-      return {
-        ...defaultCVData,
-        ...parsed,
-        education: parsed.education && parsed.education.length > 0 ? parsed.education : defaultCVData.education,
-        experience: parsed.experience && parsed.experience.length > 0 ? parsed.experience : defaultCVData.experience,
-        skills: parsed.skills && parsed.skills.length > 0 ? parsed.skills : defaultCVData.skills,
-        courses: parsed.courses && parsed.courses.length > 0 ? parsed.courses : defaultCVData.courses,
-      };
+      return JSON.parse(saved) as CVData;
     }
   } catch {
-    // Ignore JSON/storage errors
+    // Ignore parse errors
+  }
+  return null;
+}
+
+function getLocalCv(): CVData {
+  const parsed = getRawLocalCv();
+  if (parsed) {
+    return {
+      ...defaultCVData,
+      ...parsed,
+      education: parsed.education && parsed.education.length > 0 ? parsed.education : defaultCVData.education,
+      experience: parsed.experience && parsed.experience.length > 0 ? parsed.experience : defaultCVData.experience,
+      skills: parsed.skills && parsed.skills.length > 0 ? parsed.skills : defaultCVData.skills,
+      courses: parsed.courses && parsed.courses.length > 0 ? parsed.courses : defaultCVData.courses,
+    };
   }
   return defaultCVData;
 }
@@ -47,55 +47,55 @@ function saveLocalCv(data: CVData): void {
 }
 
 export const ProfileService = {
-  getProfile: async (userId?: string): Promise<CVData> => {
-    if (memoryCvCache) {
-      return memoryCvCache;
-    }
-
+  getProfile: async (_userId?: string): Promise<CVData> => {
     const localData = getLocalCv();
-    const targetId = userId || DEFAULT_DOCTOR_ID;
 
     try {
-      const docRef = doc(db, COLLECTION_NAME, targetId);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        const firestoreData = docSnap.data() as CVData;
-        const merged = { ...defaultCVData, ...firestoreData };
-        saveLocalCv(merged);
-        return merged;
+      const res = await fetch('/api/profile', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { profile?: CVData | null };
+        if (data.profile) {
+          const merged = {
+            ...defaultCVData,
+            ...data.profile,
+            education: data.profile.education?.length ? data.profile.education : defaultCVData.education,
+            experience: data.profile.experience?.length ? data.profile.experience : defaultCVData.experience,
+            skills: data.profile.skills?.length ? data.profile.skills : defaultCVData.skills,
+            courses: data.profile.courses?.length ? data.profile.courses : defaultCVData.courses,
+          };
+          saveLocalCv(merged);
+          return merged;
+        }
       }
-    } catch (e) {
-      if (isQuotaOrOfflineError(e)) {
-        // Quota exceeded or offline - fallback safely to local/default data
-        memoryCvCache = localData;
-        return localData;
-      }
-      console.warn('Could not retrieve remote profile, using local fallback');
+    } catch {
+      // Fallback safely to local/default data if DB not yet connected
     }
 
+    if (memoryCvCache) return memoryCvCache;
     memoryCvCache = localData;
     return localData;
   },
 
-  updateProfile: async (userId?: string, data?: CVData): Promise<void> => {
+  updateProfile: async (_userId?: string, data?: CVData): Promise<void> => {
     if (!data) return;
-    const targetId = userId || DEFAULT_DOCTOR_ID;
-    
-    // Always persist to local cache first
+
     saveLocalCv(data);
 
     try {
-      await setDoc(doc(db, COLLECTION_NAME, targetId), {
-        ...data,
-        ownerId: targetId,
-        updatedAt: serverTimestamp()
+      const res = await fetch('/api/profile', {
+        method: 'PUT',
+        headers: getAdminAuthHeaders(),
+        body: JSON.stringify(data),
       });
-    } catch (e) {
-      if (isQuotaOrOfflineError(e)) {
-        console.warn('Profile saved locally (cloud quota reached or client offline)');
-        return;
+
+      if (res.status === 401) {
+        throw new Error('Unauthorized admin session');
       }
-      console.warn('Profile saved locally; cloud sync deferred:', e);
+    } catch (e) {
+      if (e instanceof Error && e.message.includes('Unauthorized')) {
+        throw e;
+      }
+      console.warn('Profile saved locally; MongoDB sync pending:', e);
     }
-  }
+  },
 };
