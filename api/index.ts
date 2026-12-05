@@ -187,6 +187,7 @@ export async function getDb(forceRetry = false): Promise<Db | null> {
 
       await db.collection('cases').createIndex({ createdAt: -1 });
       await db.collection('cases').createIndex({ id: 1 }, { unique: true });
+      await db.collection('visits').createIndex({ timestamp: -1 });
       cache.db = db;
       cache.lastError = null;
       return db;
@@ -844,6 +845,153 @@ export function createApiApp(): Express {
       res.json({ ok: true, profile: updated });
     } catch {
       res.status(500).json({ error: 'Failed to save profile to MongoDB' });
+    }
+  });
+
+  // --- Site Visits Tracking & Hourly Analytics ---
+  app.post('/api/visits', async (req: Request, res: Response) => {
+    const db = await getDb();
+    if (!db) {
+      res.status(202).json({ ok: false });
+      return;
+    }
+
+    const ua = String(req.headers['user-agent'] || '');
+    const device: 'mobile' | 'desktop' = /mobile|iphone|ipad|ipod|android/i.test(ua)
+      ? 'mobile'
+      : 'desktop';
+    const pathVal = sanitizeString(req.body?.path, 120).trim() || '/';
+
+    try {
+      await db.collection('visits').insertOne({
+        timestamp: Date.now(),
+        device,
+        path: pathVal,
+      });
+      res.status(201).json({ ok: true });
+    } catch {
+      res.status(202).json({ ok: false });
+    }
+  });
+
+  app.get('/api/admin/visits', requireAdmin, async (req: Request, res: Response) => {
+    const db = await getDb();
+    if (!db) {
+      res.status(503).json({ error: 'MongoDB is not configured or unreachable.' });
+      return;
+    }
+
+    const requestedTz = typeof req.query.tz === 'string' ? req.query.tz.trim() : '';
+    let timeZone = 'Africa/Cairo';
+    if (requestedTz) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: requestedTz }).format(new Date());
+        timeZone = requestedTz;
+      } catch {
+        // Fallback to Africa/Cairo if invalid timezone provided
+      }
+    }
+
+    const dateFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const hourFmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: '2-digit',
+      hourCycle: 'h23',
+    });
+    const timeFmt = new Intl.DateTimeFormat('ar-EG', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    });
+
+    const formatHourRangeAr = (hour24: number): string => {
+      const formatSingle = (h: number) => {
+        const mod = ((h % 24) + 24) % 24;
+        const period = mod < 12 ? 'ص' : 'م';
+        const h12 = mod % 12 === 0 ? 12 : mod % 12;
+        return `${h12}:00 ${period}`;
+      };
+      return `${formatSingle(hour24)} - ${formatSingle(hour24 + 1)}`;
+    };
+
+    try {
+      const now = Date.now();
+      const targetDateKey = dateFmt.format(new Date(now));
+      const lookbackMs = 48 * 60 * 60 * 1000;
+
+      const [recentDocs, totalCount] = await Promise.all([
+        db
+          .collection('visits')
+          .find({ timestamp: { $gte: now - lookbackMs } }, { projection: { _id: 0 } })
+          .sort({ timestamp: -1 })
+          .limit(5000)
+          .toArray(),
+        db.collection('visits').countDocuments(),
+      ]);
+
+      const hourlyCounts = Array.from({ length: 24 }, (_, hour) => ({
+        hour,
+        count: 0,
+        label: formatHourRangeAr(hour),
+      }));
+
+      const recentToday: Array<{
+        timestamp: number;
+        hour: number;
+        hourLabel: string;
+        timeFormatted: string;
+        device: 'mobile' | 'desktop';
+      }> = [];
+
+      let todayCount = 0;
+      for (const doc of recentDocs) {
+        const ts = typeof doc.timestamp === 'number' ? doc.timestamp : 0;
+        if (!ts) continue;
+        const d = new Date(ts);
+        if (dateFmt.format(d) !== targetDateKey) continue;
+
+        todayCount++;
+        const hourNum = Number.parseInt(hourFmt.format(d), 10) % 24;
+        if (hourNum >= 0 && hourNum < 24) {
+          hourlyCounts[hourNum].count++;
+        }
+
+        if (recentToday.length < 150) {
+          recentToday.push({
+            timestamp: ts,
+            hour: hourNum,
+            hourLabel: formatHourRangeAr(hourNum),
+            timeFormatted: timeFmt.format(d),
+            device: doc.device === 'mobile' ? 'mobile' : 'desktop',
+          });
+        }
+      }
+
+      let peakHour: { hour: number; count: number; label: string } | null = null;
+      for (const bucket of hourlyCounts) {
+        if (bucket.count > 0 && (!peakHour || bucket.count > peakHour.count)) {
+          peakHour = bucket;
+        }
+      }
+
+      res.json({
+        dateKey: targetDateKey,
+        timeZone,
+        todayCount,
+        totalCount,
+        peakHour,
+        hourlyCounts,
+        recentToday,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to load visit analytics' });
     }
   });
 

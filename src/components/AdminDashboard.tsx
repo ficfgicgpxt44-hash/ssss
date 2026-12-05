@@ -26,7 +26,11 @@ import {
   Check,
   Database,
   RefreshCw,
-  Shield
+  Shield,
+  BarChart3,
+  Clock,
+  Smartphone,
+  Monitor
 } from 'lucide-react';
 import heic2any from 'heic2any';
 import { Case, CVData, EducationItem, ExperienceItem, CourseItem } from '../types';
@@ -38,6 +42,7 @@ import {
   claimAdminPasscode,
   clearLegacyAuthStorage,
   fetchAdminStatus,
+  getAdminAuthHeaders,
   getAdminToken,
   loginAdminPasscode,
   logoutAdminSession,
@@ -46,8 +51,24 @@ import {
 const categories = ["Endodontics", "Prosthodontics", "Surgery", "Pedodontics", "Cosmetic Fillings"];
 const DOCTOR_DOC_ID = "7MI8gihA7CO7319M2S9MDpWfVHh1";
 
-type AdminTab = 'cases' | 'journey' | 'profile' | 'watermark' | 'database';
+type AdminTab = 'cases' | 'journey' | 'profile' | 'watermark' | 'analytics' | 'database';
 type JourneySection = 'experience' | 'education' | 'courses' | 'skills';
+
+interface VisitsAnalytics {
+  dateKey: string;
+  timeZone: string;
+  todayCount: number;
+  totalCount: number;
+  peakHour: { hour: number; count: number; label: string } | null;
+  hourlyCounts: Array<{ hour: number; count: number; label: string }>;
+  recentToday: Array<{
+    timestamp: number;
+    hour: number;
+    hourLabel: string;
+    timeFormatted: string;
+    device: 'mobile' | 'desktop';
+  }>;
+}
 
 // Normalizes input to handle Arabic numerals and trims whitespace
 const cleanPasswordInput = (val: string): string => {
@@ -68,6 +89,8 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
   const [journeySection, setJourneySection] = useState<JourneySection>('experience');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [apiReachError, setApiReachError] = useState<string | null>(null);
+  const [visitsData, setVisitsData] = useState<VisitsAnalytics | null>(null);
+  const [visitsLoading, setVisitsLoading] = useState(false);
   
   const [cases, setCases] = useState<Case[]>([]);
   const [isAdding, setIsAdding] = useState(false);
@@ -203,6 +226,25 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
+  const loadVisitsAnalytics = async () => {
+    setVisitsLoading(true);
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo';
+      const res = await fetch(`/api/admin/visits?tz=${encodeURIComponent(tz)}`, {
+        headers: getAdminAuthHeaders(),
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const json = (await res.json()) as VisitsAnalytics;
+        setVisitsData(json);
+      }
+    } catch (err) {
+      console.warn('Could not fetch visits analytics:', err);
+    } finally {
+      setVisitsLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (isAdmin) {
       const fetchData = async () => {
@@ -224,6 +266,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
         }
       };
       fetchData();
+      loadVisitsAnalytics();
     }
   }, [isAdmin]);
 
@@ -657,6 +700,23 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
             >
               <Shield className="w-5 h-5" />
               Watermark (العلامة المائية)
+            </button>
+            <button 
+              onClick={() => {
+                setActiveTab('analytics');
+                loadVisitsAnalytics();
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'analytics' ? 'bg-gold text-dark' : 'text-white/40 hover:text-white hover:bg-white/5'}`}
+            >
+              <span className="flex items-center gap-3">
+                <BarChart3 className="w-5 h-5" />
+                <span>الزيارات (Visits)</span>
+              </span>
+              {visitsData && (
+                <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${activeTab === 'analytics' ? 'bg-dark/20 text-dark' : 'bg-gold/15 text-gold'}`}>
+                  {visitsData.todayCount}
+                </span>
+              )}
             </button>
             <button 
               onClick={() => setActiveTab('database')}
@@ -1464,6 +1524,201 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                   هذه المعاينة تطابق تماماً شكل الصور للزوار في معرض الحالات السريرية وصورة البروفايل. عند الضغط على «حفظ وتطبيق على الموقع» يتم حفظ الإعداد في قاعدة البيانات للجميع.
                 </p>
               </div>
+            </div>
+          </div>
+        ) : activeTab === 'analytics' ? (
+          <div className="max-w-6xl space-y-8" dir="rtl">
+            <header className="pb-6 border-b border-white/5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div>
+                <h1 className="text-3xl sm:text-4xl font-serif text-white flex items-center gap-3">
+                  <BarChart3 className="w-8 h-8 text-gold" />
+                  <span>زيارات الموقع اليوم والساعة بالظبط</span>
+                </h1>
+                <p className="text-white/40 text-sm mt-2">
+                  متابعة حية لعدد زيارات الموقع اليوم، وأوقات الذروة بالساعة، والتوقيت الدقيق لكل زيارة ({visitsData?.timeZone || 'توقيتك المحلي'}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadVisitsAnalytics}
+                disabled={visitsLoading}
+                className="px-5 py-3 bg-white/5 border border-white/15 text-white rounded-2xl font-bold hover:border-gold hover:text-gold transition-all flex items-center gap-2 cursor-pointer text-sm disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${visitsLoading ? 'animate-spin' : ''}`} />
+                <span>{visitsLoading ? 'جاري التحديث...' : 'تحديث الإحصائيات'}</span>
+              </button>
+            </header>
+
+            {/* KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              <div className="bg-card border border-gold/25 rounded-3xl p-6 space-y-2">
+                <div className="text-xs font-bold text-white/40">عدد زيارات اليوم</div>
+                <div className="text-4xl font-serif font-bold text-gold">
+                  {visitsData?.todayCount ?? 0}
+                </div>
+                <div className="text-[11px] text-white/35">
+                  تاريخ اليوم: {visitsData?.dateKey || '—'}
+                </div>
+              </div>
+
+              <div className="bg-card border border-white/10 rounded-3xl p-6 space-y-2">
+                <div className="text-xs font-bold text-white/40">أكثر ساعة زيارة اليوم</div>
+                <div className="text-lg font-bold text-white leading-snug">
+                  {visitsData?.peakHour ? visitsData.peakHour.label : 'لا توجد زيارات بعد'}
+                </div>
+                <div className="text-[11px] text-gold font-semibold">
+                  {visitsData?.peakHour ? `${visitsData.peakHour.count} زيارة في هذه الساعة` : 'في انتظار أول زيارة اليوم'}
+                </div>
+              </div>
+
+              <div className="bg-card border border-white/10 rounded-3xl p-6 space-y-2">
+                <div className="text-xs font-bold text-white/40">آخر زيارة اليوم (بالثانية)</div>
+                <div className="text-xl font-bold text-white font-mono">
+                  {visitsData?.recentToday?.[0]?.timeFormatted || '—'}
+                </div>
+                <div className="text-[11px] text-white/40">
+                  {visitsData?.recentToday?.[0]
+                    ? `عبر ${visitsData.recentToday[0].device === 'mobile' ? 'هاتف محمول' : 'كمبيوتر'}`
+                    : 'لم تسجل زيارات اليوم بعد'}
+                </div>
+              </div>
+
+              <div className="bg-card border border-white/10 rounded-3xl p-6 space-y-2">
+                <div className="text-xs font-bold text-white/40">إجمالي الزيارات الكلي</div>
+                <div className="text-4xl font-serif font-bold text-white">
+                  {visitsData?.totalCount ?? 0}
+                </div>
+                <div className="text-[11px] text-white/35">
+                  منذ تفعيل عداد الزيارات
+                </div>
+              </div>
+            </div>
+
+            {/* 24-Hour Distribution Chart */}
+            <div className="bg-card border border-white/10 rounded-[2.5rem] p-8 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-white">التوزيع بالساعة على مدار اليوم (24 ساعة)</h2>
+                  <p className="text-xs text-white/40 mt-1">
+                    كل عمود يمثل ساعة كاملة من اليوم بتوقيتك المحلي ({visitsData?.timeZone || 'Africa/Cairo'}).
+                  </p>
+                </div>
+              </div>
+
+              {(() => {
+                const buckets = visitsData?.hourlyCounts || Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0, label: `${hour}:00` }));
+                const maxVal = Math.max(1, ...buckets.map((b) => b.count));
+                return (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-12 sm:grid-cols-24 gap-1.5 items-end h-44 pt-6 px-2 bg-dark/50 rounded-2xl border border-white/5 pb-3" dir="ltr">
+                      {buckets.map((b) => {
+                        const heightPct = b.count > 0 ? Math.max(14, Math.round((b.count / maxVal) * 100)) : 4;
+                        const isPeak = visitsData?.peakHour?.hour === b.hour && b.count > 0;
+                        const shortLabel = b.hour === 0 ? '12a' : b.hour === 12 ? '12p' : b.hour > 12 ? `${b.hour - 12}p` : `${b.hour}a`;
+                        return (
+                          <div
+                            key={b.hour}
+                            title={`${b.label}: ${b.count} زيارة`}
+                            className="flex flex-col items-center justify-end h-full gap-1.5 group"
+                          >
+                            <span className={`text-[10px] font-bold ${b.count > 0 ? 'text-gold' : 'text-transparent'}`}>
+                              {b.count}
+                            </span>
+                            <div
+                              style={{ height: `${heightPct}%` }}
+                              className={`w-full rounded-t-md transition-all ${
+                                isPeak
+                                  ? 'bg-gold shadow-[0_0_16px_rgba(197,160,89,0.5)]'
+                                  : b.count > 0
+                                    ? 'bg-gold/65 group-hover:bg-gold'
+                                    : 'bg-white/10'
+                              }`}
+                            />
+                            <span className="text-[9px] text-white/35 font-mono">{shortLabel}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Active Hours Summary Chips */}
+                    <div className="flex flex-wrap gap-2.5">
+                      {buckets.filter((b) => b.count > 0).length > 0 ? (
+                        buckets
+                          .filter((b) => b.count > 0)
+                          .map((b) => (
+                            <div
+                              key={`chip-${b.hour}`}
+                              className="px-4 py-2 rounded-xl bg-dark/70 border border-gold/25 text-xs font-bold flex items-center gap-2"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-gold" />
+                              <span className="text-white">{b.label}</span>
+                              <span className="px-2 py-0.5 rounded-full bg-gold/15 text-gold">
+                                {b.count} {b.count === 1 ? 'زيارة' : 'زيارات'}
+                              </span>
+                            </div>
+                          ))
+                      ) : (
+                        <div className="text-xs text-white/35">
+                          لم يتم تسجيل زيارات في أي ساعة من اليوم حتى الآن.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Exact Minute/Second Visit Log Today */}
+            <div className="bg-card border border-white/10 rounded-[2.5rem] p-8 space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h2 className="text-xl font-bold text-white">سجل توقيت الزيارات اليوم بالظبط</h2>
+                  <p className="text-xs text-white/40 mt-1">
+                    يعرض الساعة والدقيقة والثانية لكل زيارة اليوم (لا يتم احتساب دخولك كأدمن).
+                  </p>
+                </div>
+                <span className="text-xs text-gold font-bold">
+                  أحدث {visitsData?.recentToday?.length ?? 0} زيارة اليوم
+                </span>
+              </div>
+
+              {visitsData && visitsData.recentToday.length > 0 ? (
+                <div className="max-h-80 overflow-y-auto space-y-2.5 pr-1">
+                  {visitsData.recentToday.map((v, idx) => (
+                    <div
+                      key={`${v.timestamp}-${idx}`}
+                      className="flex items-center justify-between gap-4 px-5 py-3.5 rounded-2xl bg-dark/60 border border-white/5 hover:border-gold/25 transition-colors"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-gold/10 border border-gold/20 flex items-center justify-center text-gold shrink-0">
+                          <Clock className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="text-white font-bold text-sm font-mono">{v.timeFormatted}</div>
+                          <div className="text-[11px] text-white/40">ضمن الفترة: {v.hourLabel}</div>
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs text-white/70 font-semibold">
+                        {v.device === 'mobile' ? (
+                          <>
+                            <Smartphone className="w-3.5 h-3.5 text-gold" />
+                            <span>موبايل</span>
+                          </>
+                        ) : (
+                          <>
+                            <Monitor className="w-3.5 h-3.5 text-gold" />
+                            <span>كمبيوتر</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-center py-12 bg-dark/40 rounded-2xl border border-dashed border-white/10 text-white/35 text-sm">
+                  لا توجد زيارات مسجلة اليوم بعد. عند فتح أي زائر للموقع سيظهر هنا فوراً بالتوقيت الدقيق.
+                </div>
+              )}
             </div>
           </div>
         ) : (

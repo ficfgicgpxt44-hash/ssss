@@ -10,11 +10,28 @@ import Gallery from './components/Gallery';
 import Contact from './components/Contact';
 import AdminDashboard from './components/AdminDashboard';
 import SecurityShield from './components/SecurityShield';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { getAdminToken } from './lib/adminAuth';
 
 export default function App() {
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+
+  useEffect(() => {
+    try {
+      if (getAdminToken()) return;
+      if (sessionStorage.getItem('sami_visit_logged')) return;
+      sessionStorage.setItem('sami_visit_logged', String(Date.now()));
+      fetch('/api/visits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: window.location.pathname || '/' }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      // Ignore tracking errors
+    }
+  }, []);
 
   const handleCloseAdmin = () => {
     setIsAdminOpen(false);
