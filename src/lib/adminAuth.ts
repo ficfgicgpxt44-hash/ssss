@@ -43,10 +43,17 @@ export function getAdminAuthHeaders(): Record<string, string> {
 export async function fetchAdminStatus(retry = false): Promise<AdminStatus> {
   const url = retry ? '/api/admin/status?retry=1' : '/api/admin/status';
   const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) {
-    throw new Error('Failed to check admin status');
+  const text = await res.text();
+  let parsed: AdminStatus | null = null;
+  try {
+    parsed = JSON.parse(text) as AdminStatus;
+  } catch {
+    parsed = null;
   }
-  return (await res.json()) as AdminStatus;
+  if (!res.ok || !parsed || typeof parsed.mongoConnected !== 'boolean') {
+    throw new Error(`API status error (${res.status})`);
+  }
+  return parsed;
 }
 
 export async function claimAdminPasscode(passcode: string): Promise<string> {
@@ -55,9 +62,15 @@ export async function claimAdminPasscode(passcode: string): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ passcode }),
   });
-  const data = (await res.json()) as { token?: string; error?: string };
+  const text = await res.text();
+  let data: { token?: string; error?: string } = {};
+  try {
+    data = JSON.parse(text) as { token?: string; error?: string };
+  } catch {
+    // Non-JSON response
+  }
   if (!res.ok || !data.token) {
-    throw new Error(data.error || 'Failed to set admin password');
+    throw new Error(data.error || `Failed to set admin password (${res.status})`);
   }
   adminBearerToken = data.token;
   return data.token;
@@ -69,9 +82,15 @@ export async function loginAdminPasscode(passcode: string): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ passcode }),
   });
-  const data = (await res.json()) as { token?: string; error?: string; needsClaim?: boolean };
+  const text = await res.text();
+  let data: { token?: string; error?: string; needsClaim?: boolean } = {};
+  try {
+    data = JSON.parse(text) as { token?: string; error?: string; needsClaim?: boolean };
+  } catch {
+    // Non-JSON response
+  }
   if (!res.ok || !data.token) {
-    throw new Error(data.error || 'Invalid password');
+    throw new Error(data.error || `Invalid password (${res.status})`);
   }
   adminBearerToken = data.token;
   return data.token;

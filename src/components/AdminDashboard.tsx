@@ -65,6 +65,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
   const [activeTab, setActiveTab] = useState<AdminTab>('cases');
   const [journeySection, setJourneySection] = useState<JourneySection>('experience');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [apiReachError, setApiReachError] = useState<string | null>(null);
   
   const [cases, setCases] = useState<Case[]>([]);
   const [isAdding, setIsAdding] = useState(false);
@@ -130,8 +131,13 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     clearLegacyAuthStorage();
     fetchAdminStatus()
-      .then((status) => setAdminStatus(status))
-      .catch(() => {});
+      .then((status) => {
+        setApiReachError(null);
+        setAdminStatus(status);
+      })
+      .catch((err) => {
+        setApiReachError(err instanceof Error ? err.message : 'تعذر الوصول إلى خادم الـ API');
+      });
   }, []);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -1218,7 +1224,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                       ? `متصل بنجاح بـ MongoDB (${adminStatus.database || 'sami_portfolio'})`
                       : adminStatus?.mongoConfigured
                         ? 'تمت إضافة الرابط ولكن تعذر الاتصال بـ MongoDB'
-                        : 'في انتظار إضافة رابط الاتصال MONGODB_URI في إعدادات Secrets'}
+                        : 'في انتظار إضافة رابط الاتصال MONGODB_URI في إعدادات Secrets أو Environment Variables'}
                   </div>
                   {adminStatus?.mongoConnected && (
                     <div className="text-xs text-gold mt-2 font-semibold">
@@ -1237,15 +1243,15 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                 </span>
               </div>
 
-              {adminStatus?.mongoError && !adminStatus.mongoConnected && (
+              {(adminStatus?.mongoError || apiReachError) && !adminStatus?.mongoConnected && (
                 <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm leading-relaxed flex items-start gap-3">
                   <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-400" />
-                  <span>{adminStatus.mongoError}</span>
+                  <span>{adminStatus?.mongoError || apiReachError}</span>
                 </div>
               )}
 
               <div className="space-y-3 text-sm text-white/60 leading-relaxed">
-                <p>1. تأكد من وجود متغير <code className="text-gold font-mono">MONGODB_URI</code> في إعدادات AI Studio Secrets.</p>
+                <p>1. تأكد من إضافة متغير <code className="text-gold font-mono">MONGODB_URI</code> في إعدادات AI Studio Secrets، وكذلك داخل <strong className="text-white">Environment Variables</strong> في منصة النشر الخارجية (مثل Vercel أو Render) عند النشر من GitHub.</p>
                 <p>2. في MongoDB Atlas تأكد من السماح بالاتصال من <strong className="text-white">Network Access (<code className="text-gold font-mono">0.0.0.0/0</code>)</strong>.</p>
               </div>
 
@@ -1253,12 +1259,15 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                 <button
                   type="button"
                   onClick={async () => {
-                    const refreshed = await fetchAdminStatus(true).catch(() => null);
-                    if (refreshed) {
+                    try {
+                      const refreshed = await fetchAdminStatus(true);
+                      setApiReachError(null);
                       setAdminStatus(refreshed);
                       if (refreshed.mongoConnected) {
                         triggerSaveNotice('تم الاتصال بـ MongoDB بنجاح!');
                       }
+                    } catch (err) {
+                      setApiReachError(err instanceof Error ? err.message : 'تعذر الوصول إلى خادم الـ API');
                     }
                   }}
                   className="px-6 py-4 bg-white/5 border border-white/15 text-white rounded-2xl font-bold hover:border-gold hover:text-gold transition-all flex items-center gap-2 cursor-pointer"
