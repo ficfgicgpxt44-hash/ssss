@@ -1,6 +1,11 @@
 import { Case } from '../types';
 import { initialCases } from '../data/initialData';
 import { getAdminAuthHeaders } from '../lib/adminAuth';
+import {
+  fetchStaticPortfolioBundle,
+  getIdbCases,
+  setIdbCases,
+} from '../lib/localBackupStore';
 
 const LOCAL_STORAGE_KEY = 'sami_portfolio_cases';
 
@@ -19,9 +24,29 @@ export function getRawLocalCases(): Case[] {
   return [];
 }
 
-function getLocalCases(): Case[] {
-  const saved = getRawLocalCases();
-  if (saved.length > 0) return saved;
+function hasApiProxyImages(cases: Case[]): boolean {
+  return cases.some((c) =>
+    Array.isArray(c.images) && c.images.some((img) => typeof img === 'string' && img.startsWith('/api/'))
+  );
+}
+
+async function resolveFallbackCases(): Promise<Case[]> {
+  const idbCases = await getIdbCases();
+  if (idbCases.length > 0 && !hasApiProxyImages(idbCases)) {
+    return idbCases;
+  }
+
+  const bundle = await fetchStaticPortfolioBundle();
+  if (bundle?.cases && Array.isArray(bundle.cases) && bundle.cases.length > 0) {
+    await setIdbCases(bundle.cases);
+    return bundle.cases;
+  }
+
+  const rawLocal = getRawLocalCases();
+  if (rawLocal.length > 0 && !hasApiProxyImages(rawLocal)) {
+    return rawLocal;
+  }
+
   try {
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(initialCases));
   } catch {
@@ -34,25 +59,26 @@ function saveLocalCases(cases: Case[]): void {
   try {
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cases));
   } catch {
-    // Ignore storage quota
+    // Ignore storage quota (expected when full base64 images exceed 5MB; IndexedDB holds full data)
   }
 }
 
 export const CaseService = {
   getCases: async (): Promise<Case[]> => {
-    const local = getLocalCases();
-
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch('/api/cases?mode=light', { cache: 'no-store' });
         if (res.ok) {
-          const data = (await res.json()) as { cases?: Case[] };
-          const remoteCases = Array.isArray(data.cases) ? data.cases : [];
-          if (remoteCases.length > 0) {
-            saveLocalCases(remoteCases);
-            return remoteCases;
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const data = (await res.json()) as { cases?: Case[] };
+            const remoteCases = Array.isArray(data.cases) ? data.cases : [];
+            if (remoteCases.length > 0) {
+              saveLocalCases(remoteCases);
+              return remoteCases;
+            }
           }
-          return local;
+          break;
         }
         if (res.status !== 503 && res.status < 500) {
           break;
@@ -65,7 +91,12 @@ export const CaseService = {
       }
     }
 
-    return local;
+    return resolveFallbackCases();
+  },
+
+  replaceAllLocalCases: async (cases: Case[]): Promise<void> => {
+    await setIdbCases(cases);
+    saveLocalCases(cases);
   },
 
   addCase: async (newCase: Omit<Case, 'id' | 'createdAt'>): Promise<Case> => {
@@ -76,8 +107,9 @@ export const CaseService = {
       createdAt: Date.now(),
     };
 
-    const current = getLocalCases();
+    const current = await resolveFallbackCases();
     const updated = [created, ...current];
+    await setIdbCases(updated);
     saveLocalCases(updated);
 
     try {
@@ -95,6 +127,7 @@ export const CaseService = {
         const data = (await res.json()) as { case?: Case };
         if (data.case) {
           const synced = updated.map((c) => (c.id === tempId ? data.case! : c));
+          await setIdbCases(synced);
           saveLocalCases(synced);
           return data.case;
         }
@@ -110,8 +143,9 @@ export const CaseService = {
   },
 
   updateCase: async (updatedCase: Case): Promise<boolean> => {
-    const current = getLocalCases();
+    const current = await resolveFallbackCases();
     const updated = current.map((c) => (c.id === updatedCase.id ? updatedCase : c));
+    await setIdbCases(updated);
     saveLocalCases(updated);
 
     try {
@@ -129,6 +163,7 @@ export const CaseService = {
         const data = (await res.json()) as { case?: Case };
         if (data.case) {
           const synced = updated.map((c) => (c.id === updatedCase.id ? data.case! : c));
+          await setIdbCases(synced);
           saveLocalCases(synced);
         }
       }
@@ -143,8 +178,9 @@ export const CaseService = {
   },
 
   deleteCase: async (id: string): Promise<void> => {
-    const current = getLocalCases();
+    const current = await resolveFallbackCases();
     const updated = current.filter((c) => c.id !== id);
+    await setIdbCases(updated);
     saveLocalCases(updated);
 
     try {

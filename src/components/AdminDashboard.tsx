@@ -30,7 +30,8 @@ import {
   BarChart3,
   Clock,
   Smartphone,
-  Monitor
+  Monitor,
+  Upload
 } from 'lucide-react';
 import heic2any from 'heic2any';
 import { Case, CVData, EducationItem, ExperienceItem, CourseItem } from '../types';
@@ -91,6 +92,8 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
   const [apiReachError, setApiReachError] = useState<string | null>(null);
   const [visitsData, setVisitsData] = useState<VisitsAnalytics | null>(null);
   const [visitsLoading, setVisitsLoading] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupProgress, setBackupProgress] = useState<string | null>(null);
   
   const [cases, setCases] = useState<Case[]>([]);
   const [isAdding, setIsAdding] = useState(false);
@@ -298,6 +301,192 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     } catch (err) {
       console.error(err);
       alert('فشل في حفظ إعدادات العلامة المائية / Failed to save watermark settings');
+    }
+  };
+
+  const urlToDataUrl = async (url: string): Promise<string> => {
+    if (!url || url.startsWith('data:') || !url.startsWith('/api/')) {
+      return url;
+    }
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return url;
+      const blob = await res.blob();
+      return await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : url);
+        reader.onerror = () => resolve(url);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      return url;
+    }
+  };
+
+  const handleExportBackup = async () => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupProgress('جاري جلب قائمة الحالات...');
+    try {
+      const [currentCases, currentProfile] = await Promise.all([
+        CaseService.getCases(),
+        ProfileService.getProfile(DOCTOR_DOC_ID),
+      ]);
+
+      const totalApiImages =
+        currentCases.reduce(
+          (acc, c) => acc + (c.images || []).filter((u) => typeof u === 'string' && u.startsWith('/api/')).length,
+          0
+        ) + (currentProfile.profileImage?.startsWith('/api/') ? 1 : 0);
+
+      let completed = 0;
+      const hydrateUrl = async (url: string): Promise<string> => {
+        const res = await urlToDataUrl(url);
+        if (url.startsWith('/api/')) {
+          completed++;
+          setBackupProgress(`جاري تحميل وتجهيز الصور (${completed} / ${totalApiImages})...`);
+        }
+        return res;
+      };
+
+      const hydratedCases: Case[] = [];
+      for (let i = 0; i < currentCases.length; i++) {
+        const c = currentCases[i];
+        const rawImgs = Array.isArray(c.images) ? c.images : [];
+        const hydratedImgs: string[] = [];
+        for (let j = 0; j < rawImgs.length; j += 8) {
+          const batch = rawImgs.slice(j, j + 8);
+          const resolved = await Promise.all(batch.map(hydrateUrl));
+          hydratedImgs.push(...resolved);
+        }
+        hydratedCases.push({
+          ...c,
+          images: hydratedImgs.filter(Boolean),
+        });
+      }
+
+      const hydratedProfile: CVData = {
+        ...currentProfile,
+        ...(currentProfile.profileImage
+          ? { profileImage: await hydrateUrl(currentProfile.profileImage) }
+          : {}),
+      };
+
+      const bundle = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        casesCount: hydratedCases.length,
+        profile: hydratedProfile,
+        cases: hydratedCases,
+      };
+
+      const jsonText = JSON.stringify(bundle);
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const downloadUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = downloadUrl;
+      anchor.download = 'portfolio-data.json';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(downloadUrl);
+
+      triggerSaveNotice(`تم تحميل ملف الحالات بالكامل (${hydratedCases.length} حالة بكل الصور)!`);
+    } catch (err) {
+      console.error('Export backup error:', err);
+      alert('حدث خطأ أثناء تحميل ملف الحالات / Failed to export cases backup');
+    } finally {
+      setBackupBusy(false);
+      setBackupProgress(null);
+    }
+  };
+
+  const handleImportBackup = async (file: File) => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    setBackupProgress('جاري قراءة وفحص الملف...');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as
+        | { cases?: unknown; profile?: CVData }
+        | Case[];
+
+      const rawCases = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray(parsed.cases)
+          ? parsed.cases
+          : null;
+
+      if (!rawCases || rawCases.length === 0) {
+        alert('الملف لا يحتوي على حالات صالحة / No valid cases found in JSON file');
+        return;
+      }
+
+      const normalizedCases: Case[] = rawCases
+        .filter((item): item is Case => Boolean(item && typeof item === 'object' && (item as Case).title))
+        .map((c, idx) => ({
+          id:
+            typeof c.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(c.id)
+              ? c.id.startsWith('local_')
+                ? `migrated_${c.id.slice(6)}`
+                : c.id
+              : `imported_${Date.now()}_${idx}`,
+          createdAt: typeof c.createdAt === 'number' && Number.isFinite(c.createdAt) ? c.createdAt : Date.now() - idx,
+          title: String(c.title).trim(),
+          category: categories.includes(c.category) ? c.category : 'Prosthodontics',
+          description: typeof c.description === 'string' ? c.description : '',
+          images: Array.isArray(c.images) ? c.images.filter((img): img is string => typeof img === 'string' && img.length > 0) : [],
+        }))
+        .filter((c) => c.images.length > 0);
+
+      if (normalizedCases.length === 0) {
+        alert('لم يتم العثور على حالات تحتوي على صور صالحة داخل الملف.');
+        return;
+      }
+
+      await CaseService.replaceAllLocalCases(normalizedCases);
+      setCases(normalizedCases);
+
+      const importedProfile =
+        !Array.isArray(parsed) && parsed && typeof parsed === 'object' && parsed.profile
+          ? parsed.profile
+          : null;
+
+      if (importedProfile) {
+        setCvData(importedProfile);
+        await ProfileService.updateProfile(DOCTOR_DOC_ID, importedProfile);
+      }
+
+      if (adminStatus?.mongoConnected) {
+        let uploaded = 0;
+        for (let i = 0; i < normalizedCases.length; i += 2) {
+          const batch = normalizedCases.slice(i, i + 2);
+          await Promise.all(
+            batch.map(async (item) => {
+              const res = await fetch(`/api/cases/${encodeURIComponent(item.id)}`, {
+                method: 'PUT',
+                headers: getAdminAuthHeaders(),
+                body: JSON.stringify(item),
+              });
+              if (res.ok) {
+                uploaded++;
+              }
+            })
+          );
+          setBackupProgress(`جاري رفع الحالات إلى قاعدة البيانات (${uploaded} / ${normalizedCases.length})...`);
+        }
+        const refreshed = await CaseService.getCases();
+        setCases(refreshed);
+        triggerSaveNotice(`تم استيراد ورفع ${uploaded} حالة إلى قاعدة البيانات بنجاح!`);
+      } else {
+        triggerSaveNotice(`تم استيراد ${normalizedCases.length} حالة محلياً في المتصفح (بدون قاعدة بيانات)!`);
+      }
+    } catch (err) {
+      console.error('Import backup error:', err);
+      alert('تعذر قراءة الملف — تأكد أنه ملف JSON تم تصديره من لوحة التحكم.');
+    } finally {
+      setBackupBusy(false);
+      setBackupProgress(null);
     }
   };
 
@@ -764,17 +953,47 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
       <main className="flex-grow p-8 sm:p-12 overflow-y-auto">
         {activeTab === 'cases' ? (
           <>
-            <header className="flex justify-between items-center mb-12">
+            <header className="flex flex-wrap justify-between items-center gap-4 mb-12">
               <div className="flex flex-col">
                 <h1 className="text-4xl font-serif text-white">Clinical Case Management</h1>
-                <p className="text-white/20 text-xs mt-2 italic">You can upload images directly from your device</p>
+                <p className="text-white/20 text-xs mt-2 italic">
+                  {backupProgress || 'You can upload images directly from your device or export a full JSON backup'}
+                </p>
               </div>
-              <button 
-                onClick={() => { setIsAdding(true); setEditingCase(null); }}
-                className="px-6 py-3 bg-gold text-dark rounded-xl font-bold hover:opacity-90 transition-all shadow-lg shadow-gold/10"
-              >
-                New Case +
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={handleExportBackup}
+                  className="px-4 py-3 bg-white/5 border border-white/15 text-white hover:border-gold hover:text-gold rounded-xl font-bold transition-all flex items-center gap-2 text-xs sm:text-sm cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4 text-gold" />
+                  <span>{backupBusy ? 'جاري التجهيز...' : 'تحميل كل الحالات (JSON)'}</span>
+                </button>
+
+                <label className={`px-4 py-3 bg-white/5 border border-white/15 text-white hover:border-gold hover:text-gold rounded-xl font-bold transition-all flex items-center gap-2 text-xs sm:text-sm ${backupBusy ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
+                  <Upload className="w-4 h-4 text-gold" />
+                  <span>رفع ملف الحالات (JSON)</span>
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    disabled={backupBusy}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) handleImportBackup(file);
+                    }}
+                  />
+                </label>
+
+                <button 
+                  onClick={() => { setIsAdding(true); setEditingCase(null); }}
+                  className="px-6 py-3 bg-gold text-dark rounded-xl font-bold hover:opacity-90 transition-all shadow-lg shadow-gold/10 cursor-pointer"
+                >
+                  New Case +
+                </button>
+              </div>
             </header>
 
             <div className="grid grid-cols-1 gap-6">
@@ -1796,6 +2015,58 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                   <RefreshCw className="w-4 h-4" />
                   <span>إعادة فحص الاتصال</span>
                 </button>
+              </div>
+            </div>
+
+            {/* Full Backup & Database-free Mode Card */}
+            <div className="bg-card border border-gold/25 rounded-3xl p-8 space-y-6">
+              <div>
+                <h2 className="text-2xl font-serif text-white flex items-center gap-3">
+                  <Download className="w-6 h-6 text-gold" />
+                  <span>النسخة الاحتياطية والتشغيل بدون قاعدة بيانات</span>
+                </h2>
+                <p className="text-white/50 text-sm mt-2 leading-relaxed">
+                  حمّل جميع الحالات السريرية بكل صورها مع السيرة الذاتية وإعدادات العلامة المائية في ملف <code className="text-gold font-mono">portfolio-data.json</code> واحد.
+                </p>
+              </div>
+
+              {backupProgress && (
+                <div className="p-4 rounded-2xl bg-gold/10 border border-gold/30 text-gold text-sm font-bold">
+                  {backupProgress}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={handleExportBackup}
+                  className="px-6 py-4 bg-gold text-dark rounded-2xl font-bold hover:opacity-95 transition-all flex items-center gap-2.5 shadow-xl shadow-gold/15 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-5 h-5" />
+                  <span>{backupBusy ? 'جاري التحميل...' : 'تحميل كل الحالات والصور (JSON)'}</span>
+                </button>
+
+                <label className={`px-6 py-4 bg-white/5 border border-white/15 text-white hover:border-gold hover:text-gold rounded-2xl font-bold transition-all flex items-center gap-2.5 ${backupBusy ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
+                  <Upload className="w-5 h-5 text-gold" />
+                  <span>رفع / استعادة ملف الحالات (JSON)</span>
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    disabled={backupBusy}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) handleImportBackup(file);
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-dark/60 border border-white/10 text-xs text-white/55 space-y-2 leading-relaxed">
+                <p><strong className="text-gold">1. لإعادة الرفع لاحقاً:</strong> اضغط «رفع / استعادة ملف الحالات» واختر نفس الملف وسيتم استرجاع جميع الحالات والصور فوراً (سواء مع قاعدة بيانات أو في المتصفح بدون قاعدة بيانات).</p>
+                <p><strong className="text-gold">2. لتشغيل الموقع لجميع الزوار بدون قاعدة بيانات نهائياً:</strong> ضع الملف المحمّل باسم <code className="text-gold font-mono">portfolio-data.json</code> داخل مجلد <code className="text-gold font-mono">public/</code> في المشروع، وسيقرأ الموقع جميع حالاتك وصورك منه تلقائياً بدون أي قاعدة بيانات.</p>
               </div>
             </div>
           </div>
