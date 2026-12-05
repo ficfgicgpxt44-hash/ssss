@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { Maximize2, X } from 'lucide-react';
 import { CaseService } from '../services/CaseService';
 import { Case } from '../types';
+import ProtectedImage from './ProtectedImage';
 
 const categories = ['ALL', 'Endodontics', 'Prosthodontics', 'Surgery', 'Pedodontics', 'Cosmetic Fillings'];
 
@@ -81,7 +82,12 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
               <div className="aspect-[16/10] bg-dark rounded-[2.5rem] overflow-hidden relative">
                  <div className="absolute inset-0 grayscale group-hover:grayscale-0 transition-all duration-1000">
                     {c.images && c.images.length > 0 && (
-                      <img src={c.images[0]} alt={c.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" />
+                      <ProtectedImage
+                        src={c.images[0]}
+                        alt={c.title}
+                        watermarkOpacity={0.13}
+                        className="group-hover:scale-105 transition-transform duration-700"
+                      />
                     )}
                  </div>
                  <div className="absolute top-6 right-6 bg-dark/60 backdrop-blur-xl px-4 py-2 rounded-full text-[10px] text-gold font-black border border-white/10 opacity-0 group-hover:opacity-100 transition-all translate-y-2 group-hover:translate-y-0 uppercase tracking-widest">
@@ -128,7 +134,12 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 p-2 bg-black/40">
                   {selectedCase.images?.map((img, idx) => (
                     <div key={idx} className="relative aspect-square overflow-hidden group/img">
-                      <img src={img} alt={`Case Detail ${idx + 1}`} className="w-full h-full object-cover transition-transform group-hover/img:scale-110 duration-1000" />
+                      <ProtectedImage
+                        src={img}
+                        alt={`Case Detail ${idx + 1}`}
+                        watermarkOpacity={0.14}
+                        className="transition-transform group-hover/img:scale-110 duration-1000"
+                      />
                       <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover/img:opacity-100 transition-opacity">
                          <span className="text-[10px] text-white/60 font-black uppercase tracking-widest">Clinical View {idx + 1}</span>
                       </div>

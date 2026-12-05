@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { ProfileService } from '../services/ProfileService';
 import { CVData } from '../types';
 import { defaultCVData } from '../data/initialData';
+import ProtectedImage from './ProtectedImage';
 
 export default function Hero() {
   const [cvData, setCvData] = useState<CVData>(defaultCVData);
@@ -93,14 +94,14 @@ export default function Hero() {
           <div className="relative aspect-[4/5] rounded-[3.5rem] overflow-hidden bg-card border-4 border-surface shadow-[0_40px_100px_-20px_rgba(0,0,0,0.8)] glow-gold group">
             <div className="w-full h-full overflow-hidden flex items-center justify-center bg-dark/20">
                {cvData.profileImage ? (
-                 <img 
-                  src={cvData.profileImage} 
-                  alt={cvData.name} 
-                  className="w-full h-full object-cover transition-all duration-700 group-hover:scale-110"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1622253692010-333f2da6031d?q=80&w=1000&auto=format&fit=crop";
-                  }}
-                />
+                 <ProtectedImage
+                   src={cvData.profileImage}
+                   fallbackSrc="https://images.unsplash.com/photo-1622253692010-333f2da6031d?q=80&w=1000&auto=format&fit=crop"
+                   alt={cvData.name}
+                   watermark="DR. SAMI ALI"
+                   watermarkOpacity={0.06}
+                   className="transition-all duration-700 group-hover:scale-110"
+                 />
                ) : (
                  <div className="flex flex-col items-center gap-4 text-white/5">
                    <User className="w-32 h-32 stroke-[1]" />

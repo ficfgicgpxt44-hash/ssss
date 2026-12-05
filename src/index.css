@@ -15,6 +15,7 @@ html {
   scroll-behavior: smooth;
   background-color: var(--color-dark);
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
 }
 
 body {
@@ -23,22 +24,47 @@ body {
   overflow-x: hidden;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
-input, textarea, [contenteditable="true"] {
-  user-select: text;
-  -webkit-user-select: text;
+input, textarea, select, [contenteditable="true"] {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  -webkit-touch-callout: default !important;
 }
 
-img {
+img, canvas {
   pointer-events: none;
   -webkit-user-drag: none;
   user-drag: none;
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
 }
 
 ::selection {
   background: transparent;
   color: inherit;
+}
+
+@media print {
+  html, body {
+    background: #060709 !important;
+  }
+  #root {
+    display: none !important;
+  }
+  body::after {
+    content: "Protected Clinical Content — Printing is disabled.";
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    color: #C5A059;
+    font-size: 20px;
+    font-weight: bold;
+    text-align: center;
+  }
 }
 
 /* Custom Scrollbar */
