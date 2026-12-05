@@ -41,6 +41,9 @@ interface SanitizedProfile {
   skills: string[];
   languages: string[];
   courses: Array<{ name: string; details: string }>;
+  watermarkEnabled?: boolean;
+  watermarkText?: string;
+  watermarkOpacity?: number;
   updatedAt?: number;
 }
 
@@ -72,10 +75,20 @@ export function getMongoUri(): string {
 }
 
 export function getMongoDbName(): string {
-  return (process.env.MONGODB_DB_NAME || '')
+  const explicit = (process.env.MONGODB_DB_NAME || '')
     .trim()
     .replace(/^['"]|['"]$/g, '')
-    .trim() || 'sami_portfolio';
+    .trim();
+  if (explicit) return explicit;
+
+  const uri = getMongoUri();
+  if (uri) {
+    const match = /^mongodb(?:\+srv)?:\/\/[^/]+\/([^/?#]+)/i.exec(uri);
+    if (match && match[1]) {
+      return decodeURIComponent(match[1]).trim();
+    }
+  }
+  return 'sami_portfolio';
 }
 
 function normalizePasscode(val: string): string {
@@ -149,7 +162,29 @@ export async function getDb(forceRetry = false): Promise<Db | null> {
       });
       await client.connect();
       cache.client = client;
-      const db = client.db(getMongoDbName());
+
+      let db = client.db(getMongoDbName());
+      if (!(process.env.MONGODB_DB_NAME || '').trim()) {
+        try {
+          const count = await db.collection('cases').estimatedDocumentCount();
+          if (count === 0) {
+            const userMatch = /^mongodb(?:\+srv)?:\/\/([^:/@]+):/i.exec(uri);
+            if (userMatch && userMatch[1]) {
+              const candidateName = decodeURIComponent(userMatch[1]).trim();
+              if (candidateName && candidateName !== db.databaseName) {
+                const candidateDb = client.db(candidateName);
+                const candidateCount = await candidateDb.collection('cases').estimatedDocumentCount();
+                if (candidateCount > 0) {
+                  db = candidateDb;
+                }
+              }
+            }
+          }
+        } catch {
+          // Keep resolved db if fallback check fails
+        }
+      }
+
       await db.collection('cases').createIndex({ createdAt: -1 });
       await db.collection('cases').createIndex({ id: 1 }, { unique: true });
       cache.db = db;
@@ -307,6 +342,17 @@ function sanitizeProfileInput(body: unknown): SanitizedProfile | null {
       })
     : [];
 
+  const watermarkEnabled =
+    typeof raw.watermarkEnabled === 'boolean' ? raw.watermarkEnabled : true;
+  const watermarkText =
+    typeof raw.watermarkText === 'string'
+      ? sanitizeString(raw.watermarkText, 80).trim()
+      : 'Dr sami ali';
+  const watermarkOpacity =
+    typeof raw.watermarkOpacity === 'number' && Number.isFinite(raw.watermarkOpacity)
+      ? Math.min(0.8, Math.max(0.04, Number(raw.watermarkOpacity.toFixed(2))))
+      : 0.16;
+
   return {
     name,
     title,
@@ -317,6 +363,9 @@ function sanitizeProfileInput(body: unknown): SanitizedProfile | null {
     skills,
     languages,
     courses,
+    watermarkEnabled,
+    watermarkText,
+    watermarkOpacity,
   };
 }
 
@@ -412,7 +461,7 @@ export function createApiApp(): Express {
       ok: true,
       mongoConfigured: Boolean(getMongoUri()),
       mongoConnected: Boolean(db),
-      database: db ? getMongoDbName() : null,
+      database: db ? db.databaseName : null,
     });
   });
 
@@ -439,7 +488,7 @@ export function createApiApp(): Express {
       mongoConfigured: Boolean(getMongoUri()),
       mongoConnected: Boolean(db),
       mongoError: db ? null : cache.lastError,
-      database: db ? getMongoDbName() : null,
+      database: db ? db.databaseName : null,
       mongoCasesCount,
       mongoHasProfile,
     });

@@ -58,7 +58,10 @@ export const defaultCVData: CVData = {
     { name: 'Digital Dentistry Program (Basic & Advanced Exocad Mastering)', details: 'Digital Workflow' },
     { name: 'Dental Aesthetics Program', details: '90 Credit Hours' },
     { name: 'Digital Smile Design (DSD) Program & Dental Photography', details: 'Aesthetic Planning' },
-  ]
+  ],
+  watermarkEnabled: true,
+  watermarkText: 'Dr sami ali',
+  watermarkOpacity: 0.16,
 };
 
 export const initialCases: Case[] = [

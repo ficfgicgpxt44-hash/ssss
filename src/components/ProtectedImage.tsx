@@ -14,8 +14,8 @@ export default function ProtectedImage({
   fallbackSrc,
   alt = 'Protected visual',
   className = '',
-  watermark = 'DR. SAMI ALI • CLINICAL PORTFOLIO',
-  watermarkOpacity = 0.12,
+  watermark = 'Dr sami ali',
+  watermarkOpacity = 0.16,
 }: ProtectedImageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -78,8 +78,8 @@ export default function ProtectedImage({
       ctx.translate(targetW / 2, targetH / 2);
       ctx.rotate(-Math.PI / 6);
 
-      const stepX = fontSize * 13;
-      const stepY = fontSize * 5.2;
+      const stepX = fontSize * 8.5;
+      const stepY = fontSize * 4.5;
       const diag = Math.hypot(targetW, targetH);
 
       for (let y = -diag; y <= diag; y += stepY) {
@@ -209,6 +209,7 @@ export default function ProtectedImage({
           WebkitTouchCallout: 'none',
           WebkitUserSelect: 'none',
           userSelect: 'none',
+          touchAction: 'pan-y',
         }}
       />
     </div>

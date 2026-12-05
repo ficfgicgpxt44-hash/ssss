@@ -98,8 +98,14 @@ export default function Hero() {
                    src={cvData.profileImage}
                    fallbackSrc="https://images.unsplash.com/photo-1622253692010-333f2da6031d?q=80&w=1000&auto=format&fit=crop"
                    alt={cvData.name}
-                   watermark="DR. SAMI ALI"
-                   watermarkOpacity={0.10}
+                   watermark={
+                     cvData.watermarkEnabled === false
+                       ? ''
+                       : (cvData.watermarkText ?? 'Dr sami ali').trim()
+                   }
+                   watermarkOpacity={
+                     typeof cvData.watermarkOpacity === 'number' ? cvData.watermarkOpacity : 0.16
+                   }
                    className="transition-all duration-700 group-hover:scale-110"
                  />
                ) : (

@@ -2,7 +2,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useState, useEffect } from 'react';
 import { Maximize2, X } from 'lucide-react';
 import { CaseService } from '../services/CaseService';
-import { Case } from '../types';
+import { ProfileService } from '../services/ProfileService';
+import { defaultCVData } from '../data/initialData';
+import { Case, CVData } from '../types';
 import ProtectedImage from './ProtectedImage';
 
 const categories = ['ALL', 'Endodontics', 'Prosthodontics', 'Surgery', 'Pedodontics', 'Cosmetic Fillings'];
@@ -12,6 +14,36 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
   const [selectedCase, setSelectedCase] = useState<null | Case>(null);
   const [cases, setCases] = useState<Case[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [watermarkConfig, setWatermarkConfig] = useState<{ text: string; opacity: number }>({
+    text: defaultCVData.watermarkEnabled === false ? '' : (defaultCVData.watermarkText ?? 'Dr sami ali'),
+    opacity: defaultCVData.watermarkOpacity ?? 0.16,
+  });
+
+  useEffect(() => {
+    const applyProfileWatermark = (profile?: CVData | null) => {
+      if (!profile) return;
+      const enabled = profile.watermarkEnabled !== false;
+      const text = enabled ? (profile.watermarkText ?? 'Dr sami ali').trim() : '';
+      const opacity = typeof profile.watermarkOpacity === 'number' ? profile.watermarkOpacity : 0.16;
+      setWatermarkConfig({ text, opacity });
+    };
+
+    ProfileService.getProfile()
+      .then(applyProfileWatermark)
+      .catch(() => {});
+
+    const handleProfileUpdate = (e: Event) => {
+      const customEvent = e as CustomEvent<CVData>;
+      if (customEvent.detail) {
+        applyProfileWatermark(customEvent.detail);
+      } else {
+        ProfileService.getProfile().then(applyProfileWatermark).catch(() => {});
+      }
+    };
+
+    window.addEventListener('portfolio_profile_updated', handleProfileUpdate);
+    return () => window.removeEventListener('portfolio_profile_updated', handleProfileUpdate);
+  }, [refreshTrigger]);
 
   useEffect(() => {
     let active = true;
@@ -104,7 +136,8 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
                       <ProtectedImage
                         src={c.images[0]}
                         alt={c.title}
-                        watermarkOpacity={0.18}
+                        watermark={watermarkConfig.text}
+                        watermarkOpacity={watermarkConfig.opacity}
                         className="group-hover:scale-105 transition-transform duration-700"
                       />
                     )}
@@ -156,7 +189,8 @@ export default function Gallery({ onAdminOpen, refreshTrigger }: { onAdminOpen: 
                       <ProtectedImage
                         src={img}
                         alt={`Case Detail ${idx + 1}`}
-                        watermarkOpacity={0.18}
+                        watermark={watermarkConfig.text}
+                        watermarkOpacity={watermarkConfig.opacity}
                         className="transition-transform group-hover/img:scale-110 duration-1000"
                       />
                       <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover/img:opacity-100 transition-opacity">

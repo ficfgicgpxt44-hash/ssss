@@ -29,6 +29,9 @@ function getLocalCv(): CVData {
       experience: parsed.experience && parsed.experience.length > 0 ? parsed.experience : defaultCVData.experience,
       skills: parsed.skills && parsed.skills.length > 0 ? parsed.skills : defaultCVData.skills,
       courses: parsed.courses && parsed.courses.length > 0 ? parsed.courses : defaultCVData.courses,
+      watermarkEnabled: parsed.watermarkEnabled ?? defaultCVData.watermarkEnabled,
+      watermarkText: parsed.watermarkText ?? defaultCVData.watermarkText,
+      watermarkOpacity: parsed.watermarkOpacity ?? defaultCVData.watermarkOpacity,
     };
   }
   return defaultCVData;
@@ -63,6 +66,9 @@ export const ProfileService = {
               experience: data.profile.experience?.length ? data.profile.experience : defaultCVData.experience,
               skills: data.profile.skills?.length ? data.profile.skills : defaultCVData.skills,
               courses: data.profile.courses?.length ? data.profile.courses : defaultCVData.courses,
+              watermarkEnabled: data.profile.watermarkEnabled ?? defaultCVData.watermarkEnabled,
+              watermarkText: data.profile.watermarkText ?? defaultCVData.watermarkText,
+              watermarkOpacity: data.profile.watermarkOpacity ?? defaultCVData.watermarkOpacity,
             };
             saveLocalCv(merged);
             return merged;

@@ -25,12 +25,14 @@ import {
   CheckCircle2,
   Check,
   Database,
-  RefreshCw
+  RefreshCw,
+  Shield
 } from 'lucide-react';
 import heic2any from 'heic2any';
 import { Case, CVData, EducationItem, ExperienceItem, CourseItem } from '../types';
 import { CaseService } from '../services/CaseService';
 import { ProfileService } from '../services/ProfileService';
+import ProtectedImage from './ProtectedImage';
 import {
   AdminStatus,
   claimAdminPasscode,
@@ -44,7 +46,7 @@ import {
 const categories = ["Endodontics", "Prosthodontics", "Surgery", "Pedodontics", "Cosmetic Fillings"];
 const DOCTOR_DOC_ID = "7MI8gihA7CO7319M2S9MDpWfVHh1";
 
-type AdminTab = 'cases' | 'journey' | 'profile' | 'database';
+type AdminTab = 'cases' | 'journey' | 'profile' | 'watermark' | 'database';
 type JourneySection = 'experience' | 'education' | 'courses' | 'skills';
 
 // Normalizes input to handle Arabic numerals and trims whitespace
@@ -85,7 +87,10 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     experience: [],
     skills: [],
     languages: [],
-    courses: []
+    courses: [],
+    watermarkEnabled: true,
+    watermarkText: 'Dr sami ali',
+    watermarkOpacity: 0.16,
   });
 
   // Journey editing modals state
@@ -230,6 +235,26 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     } catch (err) {
       console.error(err);
       alert('فشل في حفظ البيانات / Failed to update profile');
+    }
+  };
+
+  const handleSaveWatermark = async (override?: Partial<CVData>, notice?: string) => {
+    const nextData: CVData = {
+      ...cvData,
+      ...override,
+    };
+    setCvData(nextData);
+    try {
+      await ProfileService.updateProfile(DOCTOR_DOC_ID, nextData);
+      triggerSaveNotice(
+        notice ||
+          (nextData.watermarkEnabled === false
+            ? 'تمت إزالة العلامة المائية عن جميع الصور وحفظ الإعداد!'
+            : 'تم تحديث العلامة المائية على جميع صور الموقع بنجاح!')
+      );
+    } catch (err) {
+      console.error(err);
+      alert('فشل في حفظ إعدادات العلامة المائية / Failed to save watermark settings');
     }
   };
 
@@ -625,6 +650,13 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
             >
               <UserIcon className="w-5 h-5" />
               CV Profile & Bio
+            </button>
+            <button 
+              onClick={() => setActiveTab('watermark')}
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'watermark' ? 'bg-gold text-dark' : 'text-white/40 hover:text-white hover:bg-white/5'}`}
+            >
+              <Shield className="w-5 h-5" />
+              Watermark (العلامة المائية)
             </button>
             <button 
               onClick={() => setActiveTab('database')}
@@ -1214,6 +1246,225 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                 </button>
               </div>
             </form>
+          </div>
+        ) : activeTab === 'watermark' ? (
+          <div className="max-w-5xl space-y-8" dir="rtl">
+            <header className="pb-6 border-b border-white/5 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div>
+                <h1 className="text-3xl sm:text-4xl font-serif text-white flex items-center gap-3">
+                  <Shield className="w-8 h-8 text-gold" />
+                  <span>التحكم في العلامة المائية (Watermark)</span>
+                </h1>
+                <p className="text-white/40 text-sm mt-2">
+                  تحكم في نص وشفافية العلامة المائية المدمجة على جميع صور الحالات والبروفايل، أو قم بإزالتها بالكامل.
+                </p>
+              </div>
+              <span
+                className={`px-4 py-2 rounded-xl text-xs font-bold border ${
+                  cvData.watermarkEnabled !== false && (cvData.watermarkText ?? 'Dr sami ali').trim() !== ''
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    : 'bg-red-500/10 text-red-400 border-red-500/20'
+                }`}
+              >
+                {cvData.watermarkEnabled !== false && (cvData.watermarkText ?? 'Dr sami ali').trim() !== ''
+                  ? 'العلامة المائية مفعّلة'
+                  : 'العلامة المائية مُزالة'}
+              </span>
+            </header>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
+              {/* Controls Card */}
+              <div className="bg-card border border-white/10 rounded-[2.5rem] p-8 space-y-6">
+                {/* Enable / Disable Toggle */}
+                <div className="flex items-center justify-between gap-4 p-5 rounded-2xl bg-dark/60 border border-white/10">
+                  <div>
+                    <div className="text-white font-bold text-base">حالة العلامة المائية</div>
+                    <div className="text-white/40 text-xs mt-1">
+                      {cvData.watermarkEnabled !== false
+                        ? 'تظهر العلامة المائية على جميع صور الموقع'
+                        : 'الصور معروضة بدون أي علامة مائية'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCvData((prev) => ({
+                        ...prev,
+                        watermarkEnabled: prev.watermarkEnabled === false,
+                      }))
+                    }
+                    className={`relative w-16 h-9 rounded-full transition-colors cursor-pointer shrink-0 border ${
+                      cvData.watermarkEnabled !== false
+                        ? 'bg-gold border-gold'
+                        : 'bg-white/10 border-white/15'
+                    }`}
+                    aria-label="تفعيل أو إيقاف العلامة المائية"
+                  >
+                    <span
+                      className={`absolute top-1 w-7 h-7 rounded-full transition-all shadow-md ${
+                        cvData.watermarkEnabled !== false
+                          ? 'left-1 bg-dark'
+                          : 'right-1 bg-white/60'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Watermark Text Input */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-white/50">نص العلامة المائية</label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCvData((prev) => ({
+                          ...prev,
+                          watermarkEnabled: true,
+                          watermarkText: 'Dr sami ali',
+                        }))
+                      }
+                      className="text-[11px] font-bold text-gold hover:underline cursor-pointer"
+                    >
+                      استعادة: Dr sami ali
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    dir="ltr"
+                    disabled={cvData.watermarkEnabled === false}
+                    value={cvData.watermarkText ?? 'Dr sami ali'}
+                    onChange={(e) =>
+                      setCvData((prev) => ({
+                        ...prev,
+                        watermarkText: e.target.value,
+                      }))
+                    }
+                    placeholder="Dr sami ali"
+                    className="w-full bg-dark/60 border border-white/10 rounded-2xl p-4 text-white focus:border-gold transition-all outline-none text-base font-semibold disabled:opacity-40"
+                  />
+                  <p className="text-[11px] text-white/30">
+                    اترك النص فارغاً أو أوقف التفعيل لإخفاء العلامة المائية.
+                  </p>
+                </div>
+
+                {/* Watermark Opacity Slider */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-white/50">درجة الشفافية (الخفة / الوضوح)</label>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-gold">
+                        {Math.round((cvData.watermarkOpacity ?? 0.16) * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCvData((prev) => ({
+                            ...prev,
+                            watermarkOpacity: 0.16,
+                          }))
+                        }
+                        className="text-[11px] text-white/40 hover:text-gold cursor-pointer"
+                      >
+                        (خفيفة 16%)
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.6}
+                    step={0.01}
+                    disabled={cvData.watermarkEnabled === false}
+                    value={cvData.watermarkOpacity ?? 0.16}
+                    onChange={(e) =>
+                      setCvData((prev) => ({
+                        ...prev,
+                        watermarkOpacity: Number.parseFloat(e.target.value),
+                      }))
+                    }
+                    className="w-full accent-[#C5A059] cursor-pointer disabled:opacity-40"
+                  />
+                  <div className="flex justify-between text-[10px] text-white/30 font-semibold">
+                    <span>خفيفة جداً (5%)</span>
+                    <span>خفيفة افتراضياً (16%)</span>
+                    <span>واضحة (60%)</span>
+                  </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="pt-4 border-t border-white/5 flex flex-col sm:flex-row gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveWatermark()}
+                    className="flex-grow py-4 px-6 bg-gold text-dark rounded-2xl font-bold hover:opacity-95 transition-all flex items-center justify-center gap-2 shadow-xl shadow-gold/15 cursor-pointer"
+                  >
+                    <Save className="w-5 h-5" />
+                    <span>حفظ وتطبيق على الموقع</span>
+                  </button>
+
+                  {cvData.watermarkEnabled !== false ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSaveWatermark(
+                          { watermarkEnabled: false },
+                          'تمت إزالة العلامة المائية عن جميع الصور وحفظ التغيير!'
+                        )
+                      }
+                      className="py-4 px-5 bg-red-500/10 border border-red-500/25 text-red-400 hover:bg-red-500 hover:text-white rounded-2xl font-bold transition-all flex items-center justify-center gap-2 cursor-pointer text-sm"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>إزالة العلامة المائية</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSaveWatermark(
+                          {
+                            watermarkEnabled: true,
+                            watermarkText: (cvData.watermarkText ?? '').trim() || 'Dr sami ali',
+                          },
+                          'تم تفعيل العلامة المائية على جميع الصور وحفظ التغيير!'
+                        )
+                      }
+                      className="py-4 px-5 bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 hover:bg-emerald-500 hover:text-dark rounded-2xl font-bold transition-all flex items-center justify-center gap-2 cursor-pointer text-sm"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>إعادة تفعيل العلامة</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Live Preview Card */}
+              <div className="bg-card border border-white/10 rounded-[2.5rem] p-8 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-lg font-bold text-white">معاينة مباشرة على الصورة</h2>
+                  <span className="text-[11px] text-white/40">تتحدث لحظياً</span>
+                </div>
+                <div className="aspect-[16/10] rounded-3xl overflow-hidden bg-dark border border-white/10">
+                  <ProtectedImage
+                    src={
+                      cases[0]?.images?.[0] ||
+                      cvData.profileImage ||
+                      'https://images.unsplash.com/photo-1606811841689-23dfddce3e95?auto=format&fit=crop&w=1200&q=80'
+                    }
+                    alt="Watermark Live Preview"
+                    watermark={
+                      cvData.watermarkEnabled === false
+                        ? ''
+                        : (cvData.watermarkText ?? 'Dr sami ali').trim()
+                    }
+                    watermarkOpacity={cvData.watermarkOpacity ?? 0.16}
+                  />
+                </div>
+                <p className="text-xs text-white/40 leading-relaxed">
+                  هذه المعاينة تطابق تماماً شكل الصور للزوار في معرض الحالات السريرية وصورة البروفايل. عند الضغط على «حفظ وتطبيق على الموقع» يتم حفظ الإعداد في قاعدة البيانات للجميع.
+                </p>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="max-w-3xl space-y-8" dir="rtl">

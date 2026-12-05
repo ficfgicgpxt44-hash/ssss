@@ -35,5 +35,8 @@ export interface CVData {
   languages: string[];
   courses?: CourseItem[];
   profileImage?: string;
+  watermarkEnabled?: boolean;
+  watermarkText?: string;
+  watermarkOpacity?: number;
 }
 
