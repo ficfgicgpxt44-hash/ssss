@@ -32,9 +32,6 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
     }
     timerRef.current = window.setTimeout(() => {
       setCurtainReason(null);
-      if (document.visibilityState === 'visible' && document.hasFocus()) {
-        document.body.classList.remove('security-obscured');
-      }
       timerRef.current = null;
     }, durationMs);
   };
@@ -64,16 +61,7 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
   };
 
   useEffect(() => {
-    const applySyncObscure = (obscure: boolean) => {
-      if (obscure) {
-        document.body.classList.add('security-obscured');
-      } else {
-        document.body.classList.remove('security-obscured');
-      }
-    };
-
     if (disabled) {
-      applySyncObscure(false);
       setCurtainReason(null);
       setToastMessage(null);
       setIsFocusObscured(false);
@@ -115,7 +103,6 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       if (e.key === 'PrintScreen' || code === 'PrintScreen' || e.keyCode === 44) {
         e.preventDefault();
         e.stopPropagation();
-        applySyncObscure(true);
         scrubClipboard();
         triggerCurtain('Screen capture is restricted on this portfolio.', 3500);
         return;
@@ -125,7 +112,6 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       if (e.metaKey && e.shiftKey && key === 's') {
         e.preventDefault();
         e.stopPropagation();
-        applySyncObscure(true);
         scrubClipboard();
         triggerCurtain('Screen capture shortcuts are restricted.', 3500);
         return;
@@ -140,7 +126,6 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       ) {
         e.preventDefault();
         e.stopPropagation();
-        applySyncObscure(true);
         scrubClipboard();
         triggerCurtain('Screen capture shortcuts are restricted.', 3500);
         return;
@@ -173,23 +158,21 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       }
     };
 
-    const codeOrKeyIsPrintScreen = (e: KeyboardEvent) =>
-      e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44;
-
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'PrintScreen' || codeOrKeyIsPrintScreen(e)) {
-        applySyncObscure(true);
         scrubClipboard();
         triggerCurtain('Screen capture is restricted on this portfolio.', 3500);
       }
     };
 
-    // Detect 3-finger Android/iOS screenshot swipe gesture + mobile long-press save attempt
+    const codeOrKeyIsPrintScreen = (e: KeyboardEvent) =>
+      e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44;
+
+    // Detect 3-finger Android screenshot swipe gesture + mobile long-press save attempt
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches && e.touches.length >= 3) {
         e.preventDefault();
-        applySyncObscure(true);
-        triggerCurtain('Multi-touch screen capture is restricted on mobile.', 3500);
+        triggerCurtain('Multi-touch capture gestures are restricted.', 3000);
         return;
       }
 
@@ -198,8 +181,8 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
         if (target?.closest('[role="img"]')) {
           if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
           longPressTimerRef.current = window.setTimeout(() => {
-            triggerToast('تم تعطيل حفظ أو تصوير الصور لحماية الخصوصية');
-          }, 420);
+            triggerToast('Image saving & copying are disabled');
+          }, 450);
         }
       }
     };
@@ -215,39 +198,28 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       clearLongPress();
       if (e.touches && e.touches.length >= 3) {
         e.preventDefault();
-        applySyncObscure(true);
-        triggerCurtain('Multi-touch screen capture is restricted on mobile.', 3500);
+        triggerCurtain('Multi-touch capture gestures are restricted.', 3000);
       }
     };
 
-    // Synchronously obscure page content on app-switcher, notification shade, Control Center, or screen lock
+    // Obscure content when window loses focus or app is backgrounded
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        applySyncObscure(true);
         setIsFocusObscured(true);
       } else if (document.visibilityState === 'visible' && document.hasFocus()) {
-        applySyncObscure(false);
         setIsFocusObscured(false);
       }
     };
 
     const handleWindowBlur = () => {
-      applySyncObscure(true);
       setIsFocusObscured(true);
     };
 
     const handleWindowFocus = () => {
-      applySyncObscure(false);
       setIsFocusObscured(false);
     };
 
-    const handlePageHide = () => {
-      applySyncObscure(true);
-      setIsFocusObscured(true);
-    };
-
     const handleBeforePrint = () => {
-      applySyncObscure(true);
       triggerCurtain('Printing clinical content is disabled.', 3500);
     };
 
@@ -263,14 +235,11 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
     document.addEventListener('touchend', clearLongPress, true);
     document.addEventListener('touchcancel', clearLongPress, true);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('freeze', handlePageHide);
-    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('beforeprint', handleBeforePrint);
 
     return () => {
-      applySyncObscure(false);
       document.removeEventListener('contextmenu', handleContextMenu, true);
       document.removeEventListener('dragstart', handleDragStart, true);
       document.removeEventListener('selectstart', handleSelectStart, true);
@@ -283,8 +252,6 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       document.removeEventListener('touchend', clearLongPress, true);
       document.removeEventListener('touchcancel', clearLongPress, true);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('freeze', handlePageHide);
-      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('beforeprint', handleBeforePrint);
@@ -312,8 +279,6 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
           onClick={() => {
             if (document.visibilityState === 'visible') {
               setIsFocusObscured(false);
-              setCurtainReason(null);
-              document.body.classList.remove('security-obscured');
             }
           }}
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#060709]/95 backdrop-blur-3xl p-6 select-none"

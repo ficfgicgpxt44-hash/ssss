@@ -14,8 +14,8 @@ export default function ProtectedImage({
   fallbackSrc,
   alt = 'Protected visual',
   className = '',
-  watermark = 'Dr sami ali',
-  watermarkOpacity = 0.2,
+  watermark = 'DR. SAMI ALI • CLINICAL PORTFOLIO',
+  watermarkOpacity = 0.12,
 }: ProtectedImageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -67,24 +67,24 @@ export default function ProtectedImage({
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
 
-    // Bake watermark directly into rendered canvas pixels
+    // Bake subtle watermark directly into rendered canvas pixels
     if (watermark) {
       ctx.save();
       const baseSize = Math.min(targetW, targetH);
-      const fontSize = Math.max(12 * dpr, Math.round(baseSize * 0.045));
+      const fontSize = Math.max(11 * dpr, Math.round(baseSize * 0.036));
       ctx.font = `700 ${fontSize}px "Alexandria", system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.translate(targetW / 2, targetH / 2);
       ctx.rotate(-Math.PI / 6);
 
-      const stepX = fontSize * 8.5;
-      const stepY = fontSize * 4.5;
+      const stepX = fontSize * 13;
+      const stepY = fontSize * 5.2;
       const diag = Math.hypot(targetW, targetH);
 
       for (let y = -diag; y <= diag; y += stepY) {
         for (let x = -diag; x <= diag; x += stepX) {
-          ctx.fillStyle = `rgba(0, 0, 0, ${Math.min(0.65, watermarkOpacity * 0.95)})`;
+          ctx.fillStyle = `rgba(0, 0, 0, ${watermarkOpacity * 0.85})`;
           ctx.fillText(watermark, x + 1, y + 1);
           ctx.fillStyle = `rgba(255, 255, 255, ${watermarkOpacity})`;
           ctx.fillText(watermark, x, y);
@@ -209,7 +209,6 @@ export default function ProtectedImage({
           WebkitTouchCallout: 'none',
           WebkitUserSelect: 'none',
           userSelect: 'none',
-          touchAction: 'pan-y',
         }}
       />
     </div>
