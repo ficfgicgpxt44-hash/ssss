@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Lock } from 'lucide-react';
 
 interface SecurityShieldProps {
   disabled?: boolean;
@@ -18,8 +18,11 @@ const isEditableElement = (target: EventTarget | null): boolean => {
 
 export default function SecurityShield({ disabled = false }: SecurityShieldProps) {
   const [curtainReason, setCurtainReason] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isFocusObscured, setIsFocusObscured] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
 
   const triggerCurtain = (reason: string, durationMs = 3000) => {
     if (disabled) return;
@@ -30,6 +33,18 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
     timerRef.current = window.setTimeout(() => {
       setCurtainReason(null);
       timerRef.current = null;
+    }, durationMs);
+  };
+
+  const triggerToast = (message: string, durationMs = 2200) => {
+    if (disabled) return;
+    setToastMessage(message);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
     }, durationMs);
   };
 
@@ -48,6 +63,7 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
   useEffect(() => {
     if (disabled) {
       setCurtainReason(null);
+      setToastMessage(null);
       setIsFocusObscured(false);
       return;
     }
@@ -56,6 +72,7 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       if (isEditableElement(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
+      triggerToast('Protected Content — Right-click & saving are disabled');
     };
 
     const handleDragStart = (e: DragEvent) => {
@@ -122,6 +139,7 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       ) {
         e.preventDefault();
         e.stopPropagation();
+        triggerToast('Developer tools shortcuts are disabled');
         return;
       }
 
@@ -136,32 +154,55 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       if (!editable && (e.ctrlKey || e.metaKey) && ['c', 'x', 'a'].includes(key)) {
         e.preventDefault();
         e.stopPropagation();
+        triggerToast('Copying content is disabled');
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44) {
+      if (e.key === 'PrintScreen' || codeOrKeyIsPrintScreen(e)) {
         scrubClipboard();
         triggerCurtain('Screen capture is restricted on this portfolio.', 3500);
       }
     };
 
-    // Detect 3-finger Android screenshot swipe gesture
+    const codeOrKeyIsPrintScreen = (e: KeyboardEvent) =>
+      e.key === 'PrintScreen' || e.code === 'PrintScreen' || e.keyCode === 44;
+
+    // Detect 3-finger Android screenshot swipe gesture + mobile long-press save attempt
     const handleTouchStart = (e: TouchEvent) => {
       if (e.touches && e.touches.length >= 3) {
         e.preventDefault();
         triggerCurtain('Multi-touch capture gestures are restricted.', 3000);
+        return;
+      }
+
+      if (e.touches && e.touches.length === 1 && !isEditableElement(e.target)) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[role="img"]')) {
+          if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = window.setTimeout(() => {
+            triggerToast('Image saving & copying are disabled');
+          }, 450);
+        }
+      }
+    };
+
+    const clearLongPress = () => {
+      if (longPressTimerRef.current) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
       }
     };
 
     const handleTouchMove = (e: TouchEvent) => {
+      clearLongPress();
       if (e.touches && e.touches.length >= 3) {
         e.preventDefault();
         triggerCurtain('Multi-touch capture gestures are restricted.', 3000);
       }
     };
 
-    // Obscure content when window loses focus or app is backgrounded (app switcher / snipping tool / screen recording)
+    // Obscure content when window loses focus or app is backgrounded
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         setIsFocusObscured(true);
@@ -191,6 +232,8 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
     window.addEventListener('keyup', handleKeyUp, true);
     document.addEventListener('touchstart', handleTouchStart, { passive: false, capture: true });
     document.addEventListener('touchmove', handleTouchMove, { passive: false, capture: true });
+    document.addEventListener('touchend', clearLongPress, true);
+    document.addEventListener('touchcancel', clearLongPress, true);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('focus', handleWindowFocus);
@@ -206,37 +249,51 @@ export default function SecurityShield({ disabled = false }: SecurityShieldProps
       window.removeEventListener('keyup', handleKeyUp, true);
       document.removeEventListener('touchstart', handleTouchStart, true);
       document.removeEventListener('touchmove', handleTouchMove, true);
+      document.removeEventListener('touchend', clearLongPress, true);
+      document.removeEventListener('touchcancel', clearLongPress, true);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('beforeprint', handleBeforePrint);
-      if (timerRef.current) {
-        window.clearTimeout(timerRef.current);
-      }
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      clearLongPress();
     };
   }, [disabled]);
 
-  const isVisible = !disabled && (Boolean(curtainReason) || isFocusObscured);
-  if (!isVisible) return null;
+  if (disabled) return null;
+
+  const isCurtainVisible = Boolean(curtainReason) || isFocusObscured;
 
   return (
-    <div
-      onClick={() => {
-        if (document.visibilityState === 'visible') {
-          setIsFocusObscured(false);
-        }
-      }}
-      className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#060709]/95 backdrop-blur-3xl p-6 select-none"
-    >
-      <div className="max-w-md w-full bg-[#111419] border border-gold/30 rounded-[2.5rem] p-10 text-center shadow-2xl">
-        <div className="w-16 h-16 mx-auto mb-6 rounded-2xl bg-gold/10 border border-gold/30 flex items-center justify-center text-gold">
-          <ShieldAlert className="w-8 h-8" />
+    <>
+      {toastMessage && !isCurtainVisible && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9998] px-5 py-3 rounded-2xl bg-[#111419]/95 border border-gold/40 text-gold text-xs font-bold tracking-wide shadow-2xl flex items-center gap-2.5 backdrop-blur-xl pointer-events-none">
+          <Lock className="w-4 h-4 shrink-0" />
+          <span>{toastMessage}</span>
         </div>
-        <h3 className="text-2xl font-serif text-white mb-3">Protected Clinical Content</h3>
-        <p className="text-sm text-white/50 leading-relaxed">
-          {curtainReason || 'Content is hidden while the window is inactive to protect patient privacy and clinical images.'}
-        </p>
-      </div>
-    </div>
+      )}
+
+      {isCurtainVisible && (
+        <div
+          onClick={() => {
+            if (document.visibilityState === 'visible') {
+              setIsFocusObscured(false);
+            }
+          }}
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#060709]/95 backdrop-blur-3xl p-6 select-none"
+        >
+          <div className="max-w-md w-full bg-[#111419] border border-gold/30 rounded-[2.5rem] p-10 text-center shadow-2xl">
+            <div className="w-16 h-16 mx-auto mb-6 rounded-2xl bg-gold/10 border border-gold/30 flex items-center justify-center text-gold">
+              <ShieldAlert className="w-8 h-8" />
+            </div>
+            <h3 className="text-2xl font-serif text-white mb-3">Protected Clinical Content</h3>
+            <p className="text-sm text-white/50 leading-relaxed">
+              {curtainReason || 'Content is hidden while the window is inactive to protect patient privacy and clinical images.'}
+            </p>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
