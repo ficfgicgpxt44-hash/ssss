@@ -12,6 +12,7 @@ import AdminDashboard from './components/AdminDashboard';
 import SecurityShield from './components/SecurityShield';
 import { useState, useEffect } from 'react';
 import { getAdminToken } from './lib/adminAuth';
+import { recordLocalVisit } from './lib/localBackupStore';
 
 export default function App() {
   const [isAdminOpen, setIsAdminOpen] = useState(false);
@@ -22,12 +23,7 @@ export default function App() {
       if (getAdminToken()) return;
       if (sessionStorage.getItem('sami_visit_logged')) return;
       sessionStorage.setItem('sami_visit_logged', String(Date.now()));
-      fetch('/api/visits', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: window.location.pathname || '/' }),
-        keepalive: true,
-      }).catch(() => {});
+      recordLocalVisit(window.location.pathname || '/');
     } catch {
       // Ignore tracking errors
     }
@@ -53,7 +49,3 @@ export default function App() {
     </div>
   );
 }
-
-
-
-

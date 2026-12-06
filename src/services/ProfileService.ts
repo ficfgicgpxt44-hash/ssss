@@ -1,10 +1,11 @@
 import { CVData } from '../types';
 import { defaultCVData } from '../data/initialData';
-import { getAdminAuthHeaders } from '../lib/adminAuth';
 import {
   fetchStaticPortfolioBundle,
   getIdbProfile,
+  hasLocalProfileEdits,
   setIdbProfile,
+  setLocalProfileEdits,
 } from '../lib/localBackupStore';
 
 const LOCAL_STORAGE_KEY = 'sami_portfolio_cv';
@@ -38,56 +39,49 @@ function mergeWithDefaults(parsed: CVData): CVData {
   };
 }
 
-function getLocalCv(): CVData {
-  const parsed = getRawLocalCv();
-  if (parsed) {
-    return mergeWithDefaults(parsed);
+function dispatchProfileUpdated(data: CVData): void {
+  memoryCvCache = data;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('portfolio_profile_updated', { detail: data }));
   }
-  return defaultCVData;
 }
 
-function saveLocalCv(data: CVData): void {
+function saveLocalCv(data: CVData, markEdited = false): void {
+  if (markEdited) {
+    setLocalProfileEdits(true);
+  }
   setIdbProfile(data).catch(() => {});
   try {
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
-    memoryCvCache = data;
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('portfolio_profile_updated', { detail: data }));
-    }
   } catch {
-    memoryCvCache = data;
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('portfolio_profile_updated', { detail: data }));
-    }
+    // Ignore storage quota
   }
+  dispatchProfileUpdated(data);
 }
 
 export const ProfileService = {
   getProfile: async (_userId?: string): Promise<CVData> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetch('/api/profile', { cache: 'no-store' });
-        if (res.ok) {
-          const ct = res.headers.get('content-type') || '';
-          if (ct.includes('application/json')) {
-            const data = (await res.json()) as { profile?: CVData | null };
-            if (data.profile) {
-              const merged = mergeWithDefaults(data.profile);
-              saveLocalCv(merged);
-              return merged;
-            }
-          }
-          break;
-        }
-        if (res.status !== 503 && res.status < 500) {
-          break;
-        }
-      } catch {
-        // Fallback safely to local/static data if DB not yet connected
+    if (hasLocalProfileEdits()) {
+      const idbProfile = await getIdbProfile();
+      if (idbProfile) {
+        const merged = mergeWithDefaults(idbProfile);
+        memoryCvCache = merged;
+        return merged;
       }
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1200));
+      const rawLocal = getRawLocalCv();
+      if (rawLocal) {
+        const merged = mergeWithDefaults(rawLocal);
+        memoryCvCache = merged;
+        return merged;
       }
+    }
+
+    const bundle = await fetchStaticPortfolioBundle();
+    if (bundle?.profile) {
+      const merged = mergeWithDefaults(bundle.profile);
+      await setIdbProfile(merged);
+      memoryCvCache = merged;
+      return merged;
     }
 
     const idbProfile = await getIdbProfile();
@@ -104,39 +98,21 @@ export const ProfileService = {
       return merged;
     }
 
-    const bundle = await fetchStaticPortfolioBundle();
-    if (bundle?.profile) {
-      const merged = mergeWithDefaults(bundle.profile);
-      saveLocalCv(merged);
-      return merged;
-    }
-
     if (memoryCvCache) return memoryCvCache;
-    const localData = getLocalCv();
-    memoryCvCache = localData;
-    return localData;
+    memoryCvCache = defaultCVData;
+    return defaultCVData;
   },
 
   updateProfile: async (_userId?: string, data?: CVData): Promise<void> => {
     if (!data) return;
+    saveLocalCv(data, true);
+  },
 
-    saveLocalCv(data);
-
-    try {
-      const res = await fetch('/api/profile', {
-        method: 'PUT',
-        headers: getAdminAuthHeaders(),
-        body: JSON.stringify(data),
-      });
-
-      if (res.status === 401) {
-        throw new Error('Unauthorized admin session');
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message.includes('Unauthorized')) {
-        throw e;
-      }
-      console.warn('Profile saved locally; MongoDB sync pending:', e);
-    }
+  resetProfileFromStaticBundle: async (): Promise<CVData> => {
+    setLocalProfileEdits(false);
+    const bundle = await fetchStaticPortfolioBundle(true);
+    const resolved = bundle?.profile ? mergeWithDefaults(bundle.profile) : defaultCVData;
+    saveLocalCv(resolved, false);
+    return resolved;
   },
 };

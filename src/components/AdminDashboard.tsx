@@ -43,11 +43,11 @@ import {
   claimAdminPasscode,
   clearLegacyAuthStorage,
   fetchAdminStatus,
-  getAdminAuthHeaders,
   getAdminToken,
   loginAdminPasscode,
   logoutAdminSession,
 } from '../lib/adminAuth';
+import { getLocalVisitsAnalytics } from '../lib/localBackupStore';
 
 const categories = ["Endodontics", "Prosthodontics", "Surgery", "Pedodontics", "Cosmetic Fillings"];
 const DOCTOR_DOC_ID = "7MI8gihA7CO7319M2S9MDpWfVHh1";
@@ -89,7 +89,6 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
   const [activeTab, setActiveTab] = useState<AdminTab>('cases');
   const [journeySection, setJourneySection] = useState<JourneySection>('experience');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
-  const [apiReachError, setApiReachError] = useState<string | null>(null);
   const [visitsData, setVisitsData] = useState<VisitsAnalytics | null>(null);
   const [visitsLoading, setVisitsLoading] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -163,12 +162,9 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     clearLegacyAuthStorage();
     fetchAdminStatus()
       .then((status) => {
-        setApiReachError(null);
         setAdminStatus(status);
       })
-      .catch((err) => {
-        setApiReachError(err instanceof Error ? err.message : 'تعذر الوصول إلى خادم الـ API');
-      });
+      .catch(() => {});
   }, []);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -229,20 +225,13 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
-  const loadVisitsAnalytics = async () => {
+  const loadVisitsAnalytics = () => {
     setVisitsLoading(true);
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo';
-      const res = await fetch(`/api/admin/visits?tz=${encodeURIComponent(tz)}`, {
-        headers: getAdminAuthHeaders(),
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const json = (await res.json()) as VisitsAnalytics;
-        setVisitsData(json);
-      }
+      setVisitsData(getLocalVisitsAnalytics(tz));
     } catch (err) {
-      console.warn('Could not fetch visits analytics:', err);
+      console.warn('Could not load local visits analytics:', err);
     } finally {
       setVisitsLoading(false);
     }
@@ -304,80 +293,22 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const urlToDataUrl = async (url: string): Promise<string> => {
-    if (!url || url.startsWith('data:') || !url.startsWith('/api/')) {
-      return url;
-    }
-    try {
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) return url;
-      const blob = await res.blob();
-      return await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : url);
-        reader.onerror = () => resolve(url);
-        reader.readAsDataURL(blob);
-      });
-    } catch {
-      return url;
-    }
-  };
-
   const handleExportBackup = async () => {
     if (backupBusy) return;
     setBackupBusy(true);
-    setBackupProgress('جاري جلب قائمة الحالات...');
+    setBackupProgress('جاري تجهيز ملف الحالات والصور...');
     try {
       const [currentCases, currentProfile] = await Promise.all([
         CaseService.getCases(),
         ProfileService.getProfile(DOCTOR_DOC_ID),
       ]);
 
-      const totalApiImages =
-        currentCases.reduce(
-          (acc, c) => acc + (c.images || []).filter((u) => typeof u === 'string' && u.startsWith('/api/')).length,
-          0
-        ) + (currentProfile.profileImage?.startsWith('/api/') ? 1 : 0);
-
-      let completed = 0;
-      const hydrateUrl = async (url: string): Promise<string> => {
-        const res = await urlToDataUrl(url);
-        if (url.startsWith('/api/')) {
-          completed++;
-          setBackupProgress(`جاري تحميل وتجهيز الصور (${completed} / ${totalApiImages})...`);
-        }
-        return res;
-      };
-
-      const hydratedCases: Case[] = [];
-      for (let i = 0; i < currentCases.length; i++) {
-        const c = currentCases[i];
-        const rawImgs = Array.isArray(c.images) ? c.images : [];
-        const hydratedImgs: string[] = [];
-        for (let j = 0; j < rawImgs.length; j += 8) {
-          const batch = rawImgs.slice(j, j + 8);
-          const resolved = await Promise.all(batch.map(hydrateUrl));
-          hydratedImgs.push(...resolved);
-        }
-        hydratedCases.push({
-          ...c,
-          images: hydratedImgs.filter(Boolean),
-        });
-      }
-
-      const hydratedProfile: CVData = {
-        ...currentProfile,
-        ...(currentProfile.profileImage
-          ? { profileImage: await hydrateUrl(currentProfile.profileImage) }
-          : {}),
-      };
-
       const bundle = {
         version: 1,
         exportedAt: new Date().toISOString(),
-        casesCount: hydratedCases.length,
-        profile: hydratedProfile,
-        cases: hydratedCases,
+        casesCount: currentCases.length,
+        profile: currentProfile,
+        cases: currentCases,
       };
 
       const jsonText = JSON.stringify(bundle);
@@ -391,7 +322,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
       anchor.remove();
       URL.revokeObjectURL(downloadUrl);
 
-      triggerSaveNotice(`تم تحميل ملف الحالات بالكامل (${hydratedCases.length} حالة بكل الصور)!`);
+      triggerSaveNotice(`تم تحميل ملف الحالات بالكامل (${currentCases.length} حالة بكل الصور)!`);
     } catch (err) {
       console.error('Export backup error:', err);
       alert('حدث خطأ أثناء تحميل ملف الحالات / Failed to export cases backup');
@@ -427,9 +358,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
         .map((c, idx) => ({
           id:
             typeof c.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(c.id)
-              ? c.id.startsWith('local_')
-                ? `migrated_${c.id.slice(6)}`
-                : c.id
+              ? c.id
               : `imported_${Date.now()}_${idx}`,
           createdAt: typeof c.createdAt === 'number' && Number.isFinite(c.createdAt) ? c.createdAt : Date.now() - idx,
           title: String(c.title).trim(),
@@ -457,33 +386,33 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
         await ProfileService.updateProfile(DOCTOR_DOC_ID, importedProfile);
       }
 
-      if (adminStatus?.mongoConnected) {
-        let uploaded = 0;
-        for (let i = 0; i < normalizedCases.length; i += 2) {
-          const batch = normalizedCases.slice(i, i + 2);
-          await Promise.all(
-            batch.map(async (item) => {
-              const res = await fetch(`/api/cases/${encodeURIComponent(item.id)}`, {
-                method: 'PUT',
-                headers: getAdminAuthHeaders(),
-                body: JSON.stringify(item),
-              });
-              if (res.ok) {
-                uploaded++;
-              }
-            })
-          );
-          setBackupProgress(`جاري رفع الحالات إلى قاعدة البيانات (${uploaded} / ${normalizedCases.length})...`);
-        }
-        const refreshed = await CaseService.getCases();
-        setCases(refreshed);
-        triggerSaveNotice(`تم استيراد ورفع ${uploaded} حالة إلى قاعدة البيانات بنجاح!`);
-      } else {
-        triggerSaveNotice(`تم استيراد ${normalizedCases.length} حالة محلياً في المتصفح (بدون قاعدة بيانات)!`);
-      }
+      triggerSaveNotice(`تم استيراد ${normalizedCases.length} حالة بنجاح في وضع الموقع الثابت!`);
     } catch (err) {
       console.error('Import backup error:', err);
       alert('تعذر قراءة الملف — تأكد أنه ملف JSON تم تصديره من لوحة التحكم.');
+    } finally {
+      setBackupBusy(false);
+      setBackupProgress(null);
+    }
+  };
+
+  const handleResetToStaticBundle = async () => {
+    if (!confirm('هل تريد استعادة البيانات المنشورة في ملف الموقع الثابت وإلغاء التعديلات المحلية على هذا المتصفح؟')) {
+      return;
+    }
+    setBackupBusy(true);
+    setBackupProgress('جاري استعادة البيانات المنشورة...');
+    try {
+      const [restoredCases, restoredProfile] = await Promise.all([
+        CaseService.resetToStaticBundle(),
+        ProfileService.resetProfileFromStaticBundle(),
+      ]);
+      setCases(restoredCases);
+      setCvData(restoredProfile);
+      triggerSaveNotice(`تمت استعادة البيانات المنشورة (${restoredCases.length} حالة) بنجاح!`);
+    } catch (err) {
+      console.error('Reset static bundle error:', err);
+      alert('تعذر استعادة ملف البيانات المنشورة.');
     } finally {
       setBackupBusy(false);
       setBackupProgress(null);
@@ -727,21 +656,6 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
             >
               العودة إلى الموقع
             </button>
-
-            {(apiReachError ||
-              (adminStatus && (!adminStatus.mongoConnected || (adminStatus.mongoCasesCount ?? 0) === 0))) && (
-              <div className="mt-2 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs text-right leading-relaxed">
-                {apiReachError
-                  ? `تنبيه اتصال الخادم: ${apiReachError}`
-                  : adminStatus?.mongoConnected
-                    ? `متصل بقاعدة (${adminStatus.database || 'default'}) ولكن عدد الحالات المحفوظة فيها 0 — تأكد من إضافة متغير MONGODB_DB_NAME=ficfgicgpxt44_db_user في إعدادات النشر ثم أعد النشر (Redeploy).`
-                    : adminStatus?.mongoError
-                      ? adminStatus.mongoError
-                      : !adminStatus?.mongoConfigured
-                        ? 'متغير MONGODB_URI غير مضاف في Environment Variables الخاصة بهذه النسخة المنشورة (أو غير مفعّل لبيئة Production).'
-                        : 'تعذر الاتصال بقاعدة بيانات MongoDB حالياً.'}
-              </div>
-            )}
           </form>
         </motion.div>
       </div>
@@ -915,7 +829,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
               className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'database' ? 'bg-gold text-dark' : 'text-white/40 hover:text-white hover:bg-white/5'}`}
             >
               <Database className="w-5 h-5" />
-              MongoDB Database
+              Static Mode & Backup
             </button>
             
             <div className="pt-4 pb-2">
@@ -1743,7 +1657,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                   />
                 </div>
                 <p className="text-xs text-white/40 leading-relaxed">
-                  هذه المعاينة تطابق تماماً شكل الصور للزوار في معرض الحالات السريرية وصورة البروفايل. عند الضغط على «حفظ وتطبيق على الموقع» يتم حفظ الإعداد في قاعدة البيانات للجميع.
+                  هذه المعاينة تطابق تماماً شكل الصور للزوار في معرض الحالات السريرية وصورة البروفايل. لحفظ التغيير للجميع على الموقع الثابت، حمّل ملف <code className="text-gold font-mono">portfolio-data.json</code> وضعه في مجلد <code className="text-gold font-mono">public/</code>.
                 </p>
               </div>
             </div>
@@ -1757,7 +1671,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                   <span>زيارات الموقع اليوم والساعة بالظبط</span>
                 </h1>
                 <p className="text-white/40 text-sm mt-2">
-                  متابعة حية لعدد زيارات الموقع اليوم، وأوقات الذروة بالساعة، والتوقيت الدقيق لكل زيارة ({visitsData?.timeZone || 'توقيتك المحلي'}).
+                  سجل الزيارات المحلي على هذا المتصفح في وضع الموقع الثابت بدون قاعدة بيانات ({visitsData?.timeZone || 'توقيتك المحلي'}).
                 </p>
               </div>
               <button
@@ -1948,82 +1862,40 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
             <header className="pb-6 border-b border-white/5">
               <h1 className="text-3xl sm:text-4xl font-serif text-white flex items-center gap-3">
                 <Database className="w-8 h-8 text-gold" />
-                <span>قاعدة بيانات MongoDB</span>
+                <span>الوضع الثابت (بدون قاعدة بيانات)</span>
               </h1>
               <p className="text-white/40 text-sm mt-2">
-                حالة الاتصال المباشر بقاعدة بيانات MongoDB التي تخزن الحالات السريرية والسيرة الذاتية.
+                تم فصل قاعدة البيانات بالكامل؛ يعمل الموقع الآن كموقع ثابت سريع يقرأ كل الحالات والصور من ملف <code className="text-gold font-mono">public/portfolio-data.json</code> مباشرة.
               </p>
             </header>
 
-            <div className="bg-card border border-white/10 rounded-3xl p-8 space-y-6">
-              <div className="flex items-center justify-between flex-wrap gap-4 pb-6 border-b border-white/5">
+            <div className="bg-card border border-emerald-500/25 rounded-3xl p-8 space-y-5">
+              <div className="flex items-center justify-between flex-wrap gap-4 pb-5 border-b border-white/5">
                 <div>
-                  <div className="text-xs text-white/40 font-bold mb-1">حالة الاتصال بقاعدة البيانات</div>
+                  <div className="text-xs text-white/40 font-bold mb-1">حالة تشغيل الموقع</div>
                   <div className="text-xl font-bold text-white">
-                    {adminStatus?.mongoConnected
-                      ? `متصل بنجاح بـ MongoDB (${adminStatus.database || 'sami_portfolio'})`
-                      : adminStatus?.mongoConfigured
-                        ? 'تمت إضافة الرابط ولكن تعذر الاتصال بـ MongoDB'
-                        : 'في انتظار إضافة رابط الاتصال MONGODB_URI في إعدادات Secrets أو Environment Variables'}
+                    موقع ثابت 100% — مفصول عن قاعدة البيانات
                   </div>
-                  {adminStatus?.mongoConnected && (
-                    <div className="text-xs text-gold mt-2 font-semibold">
-                      الحالات المحفوظة في MongoDB: {adminStatus.mongoCasesCount ?? 0} | السيرة الذاتية: {adminStatus.mongoHasProfile ? 'مفعّلة ✓' : 'غير محفوظة بعد'}
-                    </div>
-                  )}
+                  <div className="text-xs text-gold mt-2 font-semibold">
+                    الحالات المعروضة حالياً: {cases.length} حالة | السيرة الذاتية والعلامة المائية: مدمجة ✓
+                  </div>
                 </div>
-                <span
-                  className={`px-4 py-2 rounded-xl text-xs font-bold border ${
-                    adminStatus?.mongoConnected
-                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                      : 'bg-gold/10 text-gold border-gold/20'
-                  }`}
-                >
-                  {adminStatus?.mongoConnected ? 'متصل' : 'غير متصل'}
+                <span className="px-4 py-2 rounded-xl text-xs font-bold border bg-emerald-500/10 text-emerald-400 border-emerald-500/20">
+                  يعمل بدون DB
                 </span>
               </div>
 
-              {(adminStatus?.mongoError || apiReachError) && !adminStatus?.mongoConnected && (
-                <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/25 text-red-300 text-sm leading-relaxed flex items-start gap-3">
-                  <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-400" />
-                  <span>{adminStatus?.mongoError || apiReachError}</span>
-                </div>
-              )}
-
-              <div className="space-y-3 text-sm text-white/60 leading-relaxed">
-                <p>1. تأكد من إضافة متغير <code className="text-gold font-mono">MONGODB_URI</code> في إعدادات AI Studio Secrets، وكذلك داخل <strong className="text-white">Environment Variables</strong> في منصة النشر الخارجية (مثل Vercel أو Render) عند النشر من GitHub.</p>
-                <p>2. في MongoDB Atlas تأكد من السماح بالاتصال من <strong className="text-white">Network Access (<code className="text-gold font-mono">0.0.0.0/0</code>)</strong>.</p>
-              </div>
-
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const refreshed = await fetchAdminStatus(true);
-                      setApiReachError(null);
-                      setAdminStatus(refreshed);
-                      if (refreshed.mongoConnected) {
-                        triggerSaveNotice('تم الاتصال بـ MongoDB بنجاح!');
-                      }
-                    } catch (err) {
-                      setApiReachError(err instanceof Error ? err.message : 'تعذر الوصول إلى خادم الـ API');
-                    }
-                  }}
-                  className="px-6 py-4 bg-white/5 border border-white/15 text-white rounded-2xl font-bold hover:border-gold hover:text-gold transition-all flex items-center gap-2 cursor-pointer"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  <span>إعادة فحص الاتصال</span>
-                </button>
-              </div>
+              <p className="text-sm text-white/60 leading-relaxed">
+                أي تعديلات تجريها داخل لوحة التحكم (إضافة أو تعديل أو حذف حالات، أو تعديل السيرة الذاتية والعلامة المائية) تُحفظ فوراً في متصفحك. وعند الرغبة في نشرها لجميع الزوار، اضغط على زر التحميل بالأسفل وضع الملف الناتج في <code className="text-gold font-mono">public/portfolio-data.json</code>.
+              </p>
             </div>
 
-            {/* Full Backup & Database-free Mode Card */}
+            {/* Full Backup & Static Mode Card */}
             <div className="bg-card border border-gold/25 rounded-3xl p-8 space-y-6">
               <div>
                 <h2 className="text-2xl font-serif text-white flex items-center gap-3">
                   <Download className="w-6 h-6 text-gold" />
-                  <span>النسخة الاحتياطية والتشغيل بدون قاعدة بيانات</span>
+                  <span>تحديث واستعادة ملف الحالات (JSON)</span>
                 </h2>
                 <p className="text-white/50 text-sm mt-2 leading-relaxed">
                   حمّل جميع الحالات السريرية بكل صورها مع السيرة الذاتية وإعدادات العلامة المائية في ملف <code className="text-gold font-mono">portfolio-data.json</code> واحد.
@@ -2049,7 +1921,7 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
 
                 <label className={`px-6 py-4 bg-white/5 border border-white/15 text-white hover:border-gold hover:text-gold rounded-2xl font-bold transition-all flex items-center gap-2.5 ${backupBusy ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
                   <Upload className="w-5 h-5 text-gold" />
-                  <span>رفع / استعادة ملف الحالات (JSON)</span>
+                  <span>رفع / استيراد ملف حالات (JSON)</span>
                   <input
                     type="file"
                     accept=".json,application/json"
@@ -2062,11 +1934,16 @@ export default function AdminDashboard({ onClose }: { onClose: () => void }) {
                     }}
                   />
                 </label>
-              </div>
 
-              <div className="p-4 rounded-2xl bg-dark/60 border border-white/10 text-xs text-white/55 space-y-2 leading-relaxed">
-                <p><strong className="text-gold">1. لإعادة الرفع لاحقاً:</strong> اضغط «رفع / استعادة ملف الحالات» واختر نفس الملف وسيتم استرجاع جميع الحالات والصور فوراً (سواء مع قاعدة بيانات أو في المتصفح بدون قاعدة بيانات).</p>
-                <p><strong className="text-gold">2. لتشغيل الموقع لجميع الزوار بدون قاعدة بيانات نهائياً:</strong> ضع الملف المحمّل باسم <code className="text-gold font-mono">portfolio-data.json</code> داخل مجلد <code className="text-gold font-mono">public/</code> في المشروع، وسيقرأ الموقع جميع حالاتك وصورك منه تلقائياً بدون أي قاعدة بيانات.</p>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={handleResetToStaticBundle}
+                  className="px-6 py-4 bg-white/5 border border-white/15 text-white/80 hover:border-gold hover:text-gold rounded-2xl font-bold transition-all flex items-center gap-2.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-4 h-4 text-gold" />
+                  <span>استعادة البيانات المنشورة في الموقع</span>
+                </button>
               </div>
             </div>
           </div>
