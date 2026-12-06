@@ -83,7 +83,7 @@ export function installMotionColorPolyfill() {
     const computed = originalGetComputedStyle(elt, pseudoElt);
 
     return new Proxy(computed, {
-      get(target, prop, receiver) {
+      get(target, prop) {
         if (prop === 'getPropertyValue') {
           return (propertyName: string) => {
             const raw = target.getPropertyValue(propertyName);
@@ -91,7 +91,7 @@ export function installMotionColorPolyfill() {
           };
         }
 
-        const value = Reflect.get(target, prop, receiver);
+        const value = Reflect.get(target, prop, target);
         if (typeof value === 'function') {
           return value.bind(target);
         }
